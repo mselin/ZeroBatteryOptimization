@@ -19,7 +19,7 @@ sets of tweaks with one key.
 > its boot unit had a systemd ordering cycle and was enabled at install.
 > Both are fixed in 0.1.3. If you are stuck, see [Recovery](#recovery).
 >
-> **Status: 0.1.3 has not been run on real hardware yet.** It was built and
+> **Status: the current version has not been run on real hardware yet.** It was built and
 > exercised in the desktop simulator, and the arm64 `.deb` builds and has the
 > expected contents. Sysfs paths (battery gauge, backlight, 5 V rail GPIOs,
 > LEDs) are detected at run time and anything not found is shown as `n/a`
