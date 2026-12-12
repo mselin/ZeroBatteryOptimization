@@ -45,7 +45,7 @@ jobs:
         run: |
           git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           base_sha=$(git merge-base "origin/${BASE_REF}" HEAD)
-          git clang-format --diff "${base_sha}" -- .
+          git clang-format --extensions c,cc,cpp,h,hpp --diff "${base_sha}" -- .
 
   linux-desktop:
     name: build (Ubuntu desktop)
