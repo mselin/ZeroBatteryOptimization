@@ -72,9 +72,9 @@ void test_masks() {
 
 void test_sets() {
     model::PowerModel m;
-    CHECK(m.set_for_key('5') == 0);
-    CHECK(m.set_for_key('9') == 4);
-    CHECK(m.set_for_key('x') == -1);
+    CHECK(m.set_for_key('1') == 0);
+    CHECK(m.set_for_key('0') == 4);
+    CHECK(m.set_for_key('5') == -1);
     CHECK(m.active_set() == -1);
     CHECK(m.parse_status(kStatus));
     CHECK(m.active_set() == 0); // Light = wifi_ps, governor, leds

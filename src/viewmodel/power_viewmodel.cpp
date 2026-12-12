@@ -163,7 +163,7 @@ bool PowerViewModel::save_selection_to(std::size_t set_index) {
         return false;
     }
     if (model_.selection() == 0) {
-        notify("Tick tweaks on page 2 first", NoticeTone::Warning);
+        notify("Tick tweaks on the Tweaks page first", NoticeTone::Warning);
         return false;
     }
     model_.set_custom(set_index, model_.selection());

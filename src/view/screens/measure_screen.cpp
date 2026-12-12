@@ -85,7 +85,7 @@ void MeasureScreen::refresh() {
         lv_obj_set_style_text_color(delta_, palette.text_disabled, 0);
     }
 
-    lv_label_set_text(hint_, averager.running() ? "ENTER stop" : "ENTER start   C clear results");
+    lv_label_set_text(hint_, averager.running() ? "ENTER stop" : "ENTER start   N clear results");
 }
 
 bool MeasureScreen::on_key(uint32_t key) {
@@ -93,7 +93,7 @@ bool MeasureScreen::on_key(uint32_t key) {
         case LV_KEY_ENTER:
             power().toggle_measurement();
             return true;
-        case 'c':
+        case 'n':
             power().averager().clear();
             power().touch();
             return true;

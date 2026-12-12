@@ -85,7 +85,7 @@ void DashboardScreen::refresh() {
     }
 
     if (model.backlight_percent() >= 0) {
-        lv_label_set_text_fmt(backlight_, "Backlight %d%%  (< >)", model.backlight_percent());
+        lv_label_set_text_fmt(backlight_, "Backlight %d%%  (Z C)", model.backlight_percent());
     } else {
         lv_label_set_text(backlight_, "Backlight --");
     }
@@ -110,7 +110,7 @@ void DashboardScreen::refresh() {
                               static_cast<int>(power().usb_irq_rate()));
         lv_obj_set_style_text_color(hint_, palette.warning, 0);
     } else {
-        lv_label_set_text(hint_, "< > backlight   5-9 sets   0 restore   T theme   H help");
+        lv_label_set_text(hint_, "Z C backlight   1 2 3 sets   R restore   T theme");
         lv_obj_set_style_text_color(hint_, palette.text_disabled, 0);
     }
 
@@ -152,7 +152,7 @@ bool DashboardScreen::on_key(uint32_t key) {
         case LV_KEY_RIGHT:
             power().adjust_backlight(10);
             return true;
-        case 'r':
+        case LV_KEY_ENTER:
             power().refresh_status();
             return true;
         default:
