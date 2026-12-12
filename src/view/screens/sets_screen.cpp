@@ -13,6 +13,13 @@ namespace {
 
 constexpr int kListWidth = 150;
 constexpr int kRestoreRow = static_cast<int>(model::kSetCount);
+constexpr int kBootRow = kRestoreRow + 1;
+
+// One line for the confirmation dialogs, so nobody is surprised after a reboot.
+const char* boot_note(const model::PowerModel& model) {
+    return model.autostart() == model::Autostart::On ? "\nAt boot: re-applied (B on Sets)"
+                                                     : "\nAt boot: not re-applied (B on Sets)";
+}
 
 } // namespace
 
@@ -45,16 +52,41 @@ void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index
     if (dropped) {
         body += "\nUndo: " + model::mask_to_labels(dropped);
     }
+    body += boot_note(model);
     power.confirm(true, std::string("Use set \"") + set.name + "\"?", body,
                   [&power, index] { power.apply_set(index); });
 }
 
 void SetsScreen::request_restore(viewmodel::PowerViewModel& power) {
     const model::ItemMask managed = power.model().managed_mask();
-    power.confirm(true, "Restore all original settings?",
-                  managed ? "Undo: " + model::mask_to_labels(managed)
-                          : std::string("No tweaks are applied; this only resets the backlight."),
-                  [&power] { power.restore_all(); });
+    std::string body = managed ? "Undo: " + model::mask_to_labels(managed)
+                               : std::string("No tweaks are applied; this only resets the backlight.");
+    if (power.model().autostart() == model::Autostart::On) {
+        body += "\nAlso switches re-apply at boot off.";
+    }
+    power.confirm(true, "Restore all original settings?", body, [&power] { power.restore_all(); });
+}
+
+void SetsScreen::request_autostart(viewmodel::PowerViewModel& power) {
+    switch (power.model().autostart()) {
+    case model::Autostart::On:
+        // Back to the default needs no question.
+        power.set_autostart(false);
+        return;
+    case model::Autostart::Off:
+        power.confirm(true,
+                      "Re-apply tweaks at every boot?",
+                      "Governor, LED, 5 V rail and backlight tweaks you applied here "
+                      "will come back after a reboot.\nSwitch off: B again, or R (restore).",
+                      [&power] { power.set_autostart(true); });
+        return;
+    case model::Autostart::Unavailable:
+    default:
+        power.notify(power.model().status_valid() ? "Boot unit not available on this system"
+                                                  : "Helper status not available yet",
+                     viewmodel::NoticeTone::Warning);
+        return;
+    }
 }
 
 void SetsScreen::build_content(lv_obj_t* content) {
@@ -66,8 +98,8 @@ void SetsScreen::build_content(lv_obj_t* content) {
         lv_obj_set_pos(row.background, 2, 1 + i * kRowHeight);
         lv_obj_set_style_radius(row.background, 3, 0);
         lv_obj_clear_flag(row.background, LV_OBJ_FLAG_SCROLLABLE);
-        row.key = make_label(row.background, 12, true, 5, 1, 14);
-        row.name = make_label(row.background, 12, false, 22, 1, kListWidth - 24);
+        row.key = make_label(row.background, 12, true, 5, 0, 14);
+        row.name = make_label(row.background, 12, false, 22, 0, kListWidth - 24);
     }
 
     detail_title_ = make_label(content, 12, true, kListWidth + 10, 2, view::kScreenWidth - kListWidth - 16);
@@ -98,6 +130,20 @@ void SetsScreen::refresh() {
             lv_obj_set_style_text_color(row.name, palette.warning, 0);
             continue;
         }
+        if (i == kBootRow) {
+            const auto autostart = model.autostart();
+            lv_label_set_text(row.key, "B");
+            lv_label_set_text(row.name,
+                              autostart == model::Autostart::On    ? "At boot: re-apply"
+                              : autostart == model::Autostart::Off ? "At boot: nothing"
+                                                                   : "At boot: n/a");
+            lv_obj_set_style_text_color(row.name,
+                                        autostart == model::Autostart::On    ? palette.success
+                                        : autostart == model::Autostart::Off ? palette.text
+                                                                             : palette.text_disabled,
+                                        0);
+            continue;
+        }
         const auto& set = model.set(static_cast<std::size_t>(i));
         const char key_text[2] = {set.key, '\0'};
         lv_label_set_text(row.key, key_text);
@@ -122,6 +168,31 @@ void SetsScreen::refresh() {
         lv_label_set_text(detail_, managed ? model::mask_to_labels(managed, "\n").c_str()
                                            : "Nothing is applied by this app right now.");
         lv_label_set_text(hint_, "ENTER restore original settings");
+        return;
+    }
+    if (cursor == kBootRow) {
+        lv_label_set_text(detail_title_, "After a reboot");
+        switch (model.autostart()) {
+        case model::Autostart::On:
+            lv_label_set_text(detail_,
+                              "Governor, LED, 5 V rail and backlight tweaks are "
+                              "re-applied at boot.");
+            lv_label_set_text(hint_, "ENTER or B  stop re-applying at boot");
+            break;
+        case model::Autostart::Off:
+            lv_label_set_text(detail_,
+                              "Nothing runs at boot (default). Governor, LED, "
+                              "5 V rail and backlight tweaks last until reboot.");
+            lv_label_set_text(hint_, "ENTER or B  re-apply at boot (asks first)");
+            break;
+        case model::Autostart::Unavailable:
+        default:
+            lv_label_set_text(detail_,
+                              "The boot unit is not installed or is masked, "
+                              "so nothing runs at boot.");
+            lv_label_set_text(hint_, "Not available on this system");
+            break;
+        }
         return;
     }
 
@@ -160,9 +231,16 @@ bool SetsScreen::on_key(uint32_t key) {
         case LV_KEY_ENTER:
             if (on_set) {
                 request_set(power(), index);
-            } else {
+            }
+            else if (cursor == kRestoreRow) {
                 request_restore(power());
             }
+            else {
+                request_autostart(power());
+            }
+            return true;
+        case 'b':
+            request_autostart(power());
             return true;
         case 'l':
             if (on_set && model.set(index).items) {

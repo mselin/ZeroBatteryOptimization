@@ -14,12 +14,18 @@ few operations that need root.  The interface is deliberately narrow:
     zbo-helper set governor <name>
     zbo-helper set backlight <percent>
     zbo-helper boot
+    zbo-helper autostart on|off
 
 Every argument is checked against a fixed whitelist; nothing the caller
 passes is ever used as a path, a unit name or a shell fragment.  The original
 state of each item is recorded *before* it is changed, so every item can be
 undone individually and ``restore`` puts everything back.  The helper never
 reboots the machine.
+
+Nothing is re-applied after a reboot unless the user asked for it:
+``autostart on`` enables the boot unit (zero-battery-opt.service, which runs
+``zbo-helper boot``) and ``autostart off`` or ``restore`` disables it again.
+The package itself never enables the unit.
 
 Independent implementation; the set of tweaks follows
 https://github.com/vasilpetrov/cardputerzero-batt-opt
@@ -104,6 +110,9 @@ ITEMS = (
 # Items that do not survive a reboot on their own and are re-applied by
 # ``zbo-helper boot`` (zero-battery-opt.service).
 BOOT_ITEMS = ("governor", "leds", "ext_5v", "grove_5v")
+
+# The only unit ``autostart`` may enable or disable. Shipped disabled.
+BOOT_UNIT = "zero-battery-opt.service"
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 
@@ -809,6 +818,27 @@ class Helper:
             self.say("%s: %s" % (item, exc.strerror or exc))
         return False
 
+    # -------------------------------------------------------- autostart --
+
+    def autostart_state(self):
+        """'on', 'off', or 'na' when the boot unit is missing or in an odd state."""
+        _, out = self.sys.run(["systemctl", "is-enabled", BOOT_UNIT])
+        return {"enabled": "on", "disabled": "off"}.get(out.strip(), "na")
+
+    def set_autostart(self, enable):
+        """Enable or disable the boot unit. Never starts or stops anything now."""
+        wanted = "on" if enable else "off"
+        current = self.autostart_state()
+        if current == "na":
+            # Masked, missing or otherwise unusual: leave it to the admin.
+            raise HelperError("autostart: boot unit not available")
+        if current != wanted:
+            verb = "enable" if enable else "disable"
+            code, _ = self.sys.run(["systemctl", verb, BOOT_UNIT], timeout=60)
+            if code != 0 or self.autostart_state() != wanted:
+                raise HelperError("autostart: could not %s the boot unit" % verb)
+        self.say("autostart: %s" % wanted)
+
     # ------------------------------------------------------------ verbs --
 
     def cmd_status(self):
@@ -823,6 +853,7 @@ class Helper:
         lines.append("governors|%s|%s" % (self.governor_target() or "", ",".join(self.available_governors())))
         percent = self.backlight_percent()
         lines.append("backlight|%s" % ("" if percent is None else percent))
+        lines.append("autostart|%s" % self.autostart_state())
         return lines
 
     def cmd_apply(self, items):
@@ -848,6 +879,9 @@ class Helper:
             if item in self.state["items"]:
                 ok = self.guarded(self.item_undo, item) and ok
         self.backlight_undo()
+        # Back to the default: nothing runs at boot.
+        if self.autostart_state() == "on":
+            ok = self.guarded(lambda _: self.set_autostart(False), "autostart") and ok
         self.say("restore: done")
         return ok
 
@@ -898,7 +932,8 @@ def parse_items(text, allow_none=False):
 
 USAGE = (
     "usage: zbo-helper status | apply <items> | undo <items> | sync <items>|none |\n"
-    "       restore | set governor <name> | set backlight <percent> | boot\n"
+    "       restore | set governor <name> | set backlight <percent> | boot |\n"
+    "       autostart on|off\n"
     "items: " + ",".join(ITEMS)
 )
 
@@ -930,6 +965,8 @@ def main(argv, helper=None):
             action = helper.cmd_restore
         elif verb == "boot" and len(args) == 1:
             action = helper.cmd_boot
+        elif verb == "autostart" and len(args) == 2 and args[1] in ("on", "off"):
+            action = lambda: helper.set_autostart(args[1] == "on") or True
         elif verb == "set" and len(args) == 3 and args[1] == "governor":
             action = lambda: helper.set_governor(args[2]) or True
         elif verb == "set" and len(args) == 3 and args[1] == "backlight":

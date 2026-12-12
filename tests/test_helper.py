@@ -41,7 +41,9 @@ class FakeSystem(zbo.System):
             "apt-daily.timer": {"enabled": "enabled", "active": True},
             "man-db.timer": {"enabled": "disabled", "active": False},
             "lightdm.service": {"enabled": "enabled", "active": True},
+            zbo.BOOT_UNIT: {"enabled": "disabled", "active": False},
         }
+        self.fail_verbs = set()
         self.powersave = {WIFI_UUID: "0"}
         self.radio = "enabled"
 
@@ -68,7 +70,7 @@ class FakeSystem(zbo.System):
             return (0, st["enabled"] + "\n") if st else (1, "not-found\n")
         if verb == "is-active":
             return (0, "active\n") if st and st["active"] else (3, "inactive\n")
-        if st is None:
+        if st is None or verb in self.fail_verbs:
             return 1, ""
         if verb == "disable":
             st["enabled"] = "disabled"
@@ -357,6 +359,77 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(get(r, "/sys/class/backlight/backlight/brightness"), "102")
         # originals must survive the boot re-apply
         self.assertEqual(self.state()["items"]["governor"]["orig"], {"governor": "ondemand"})
+
+    def autostart(self):
+        code, out, _ = self.run_helper("status")
+        self.assertEqual(code, 0)
+        lines = [line for line in out.splitlines() if line.startswith("autostart|")]
+        self.assertEqual(len(lines), 1)
+        return lines[0].split("|")[1]
+
+    def boot_unit_calls(self):
+        return [c for c in self.fake.calls if c[-1] == zbo.BOOT_UNIT and c[1] != "is-enabled"]
+
+    def test_autostart_is_off_until_asked_for(self):
+        self.assertEqual(self.autostart(), "off")
+        self.run_helper("apply", ",".join(zbo.ITEMS))
+        self.run_helper("sync", "governor,leds")
+        self.run_helper("set", "backlight", "40")
+        self.run_helper("boot")
+        self.assertEqual(self.autostart(), "off")
+        self.assertEqual(self.boot_unit_calls(), [])
+
+    def test_autostart_on_and_off(self):
+        code, out, _ = self.run_helper("autostart", "on")
+        self.assertEqual((code, out.strip()), (0, "autostart: on"))
+        self.assertEqual(self.autostart(), "on")
+        # Enabled for the next boot only: nothing is started now.
+        self.assertEqual(self.boot_unit_calls(), [["systemctl", "enable", zbo.BOOT_UNIT]])
+        self.assertFalse(self.fake.units[zbo.BOOT_UNIT]["active"])
+        self.assertEqual(self.run_helper("autostart", "on")[0], 0)  # already on: no-op
+        self.assertEqual(len(self.boot_unit_calls()), 1)
+        code, out, _ = self.run_helper("autostart", "off")
+        self.assertEqual((code, out.strip()), (0, "autostart: off"))
+        self.assertEqual(self.autostart(), "off")
+        self.assertEqual(self.boot_unit_calls()[-1], ["systemctl", "disable", zbo.BOOT_UNIT])
+
+    def test_autostart_rejects_anything_but_on_or_off(self):
+        for args in (["autostart"], ["autostart", "yes"], ["autostart", "on", "x"],
+                     ["autostart", "bluetooth.service"], ["autostart", "--now"]):
+            self.assertEqual(self.run_helper(*args)[0], 2, args)
+        self.assertEqual(self.boot_unit_calls(), [])
+
+    def test_autostart_needs_root(self):
+        self.fake.root_user = False
+        self.assertEqual(self.run_helper("autostart", "on")[0], 77)
+        self.assertEqual(self.fake.units[zbo.BOOT_UNIT]["enabled"], "disabled")
+
+    def test_autostart_unavailable_unit_is_left_alone(self):
+        for odd in ("masked", "static"):
+            self.fake.units[zbo.BOOT_UNIT]["enabled"] = odd
+            self.assertEqual(self.autostart(), "na")
+            code, _, err = self.run_helper("autostart", "on")
+            self.assertEqual(code, 1)
+            self.assertIn("not available", err)
+        del self.fake.units[zbo.BOOT_UNIT]
+        self.assertEqual(self.autostart(), "na")
+        self.assertEqual(self.run_helper("autostart", "on")[0], 1)
+        self.assertEqual(self.boot_unit_calls(), [])
+
+    def test_autostart_failure_is_reported(self):
+        self.fake.fail_verbs.add("enable")
+        code, _, err = self.run_helper("autostart", "on")
+        self.assertEqual(code, 1)
+        self.assertIn("could not enable", err)
+        self.assertEqual(self.autostart(), "off")
+
+    def test_restore_switches_autostart_off(self):
+        self.run_helper("apply", "governor,leds")
+        self.run_helper("autostart", "on")
+        code, out, _ = self.run_helper("restore")
+        self.assertEqual(code, 0)
+        self.assertIn("autostart: off", out)
+        self.assertEqual(self.autostart(), "off")
 
     def test_corrupt_state_file_is_tolerated(self):
         put(self.root, zbo.STATE_FILE, "{not json")

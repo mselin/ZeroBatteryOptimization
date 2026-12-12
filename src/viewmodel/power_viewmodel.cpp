@@ -138,6 +138,11 @@ void PowerViewModel::restore_all() {
     mutate({"restore"}, "Restored original settings");
 }
 
+void PowerViewModel::set_autostart(bool enable) {
+    mutate({"autostart", enable ? "on" : "off"},
+           enable ? "Tweaks will be re-applied at boot" : "Nothing runs at boot any more");
+}
+
 void PowerViewModel::set_governor(const std::string& name) {
     if (!name.empty()) {
         mutate({"set", "governor", name}, "Governor: " + name);

@@ -30,7 +30,8 @@ def load():
             return json.load(handle)
     except (OSError, ValueError):
         # "desktop" starts out already off, "grove_5v" is missing on this fake unit.
-        return {"managed": [], "governor": "performance", "backlight": 80}
+        # Like the real package, nothing is re-applied at boot until asked for.
+        return {"managed": [], "governor": "performance", "backlight": 80, "autostart": False}
 
 
 def save(state):
@@ -68,6 +69,7 @@ def status(state):
             print("item|%s|%s|%d|%s" % (item, "on" if managed else "off", managed, DETAIL[item]))
     print("governors|schedutil|" + ",".join(GOVERNORS))
     print("backlight|%d" % state["backlight"])
+    print("autostart|%s" % ("on" if state.get("autostart") else "off"))
 
 
 def apply(state, items):
@@ -108,6 +110,12 @@ def main(args):
     elif args == ["restore"]:
         undo(state, list(state["managed"]))
         state["backlight"] = 80
+        if state.get("autostart"):
+            state["autostart"] = False
+            print("autostart: off")
+    elif len(args) == 2 and args[0] == "autostart" and args[1] in ("on", "off"):
+        state["autostart"] = args[1] == "on"
+        print("autostart: %s" % args[1])
     elif len(args) == 3 and args[:2] == ["set", "governor"] and args[2] in GOVERNORS:
         state["governor"] = args[2]
         print("governor: %s" % args[2])

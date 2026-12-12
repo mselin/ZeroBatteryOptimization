@@ -32,9 +32,9 @@ HelpText help_for(model::AppPage page) {
                     "Pick governor (on its row)\nSave ticked rows as a set\nClear ticks"};
         case model::AppPage::Sets:
             return {"Sets",
-                    "F / X\nENTER\nL\nS\n1 2 3 9 0, R",
+                    "F / X\nENTER\nL\nS\nB\n1 2 3 9 0, R",
                     "Move\nApply the set\nLoad set into the ticks\nSave ticks into a custom slot\n"
-                    "Work from every page"};
+                    "Re-apply at boot on / off\nWork from every page"};
         case model::AppPage::Measure:
             return {"Measure",
                     "ENTER\nN",
