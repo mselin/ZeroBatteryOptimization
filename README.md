@@ -33,7 +33,8 @@ sets of tweaks with one key.
 SoC temperature, CPU governor, a 60-second current graph, and the backlight
 level (`,` and `/` change it by 10 %).
 
-**Tweaks** lists every optimization with its current state. Tick several and
+**Tweaks** lists every optimization with its current state: the box is filled when the
+tweak is on. Mark several with `Space` (a `+` appears) and
 apply or undo them together, or toggle one directly.
 
 | Tweak | What it changes | Notes |
@@ -63,7 +64,7 @@ device does not have the feature.
 | `1` | Light | Wi-Fi power save, CPU governor, LEDs off |
 | `2` | Balanced | Light + Bluetooth off, journal in RAM, background services, automount off, Ethernet sleep |
 | `3` | Max battery | Everything except Wi-Fi radio off |
-| `9` | Custom A | Yours: tick tweaks, press `S` |
+| `9` | Custom A | Yours: mark tweaks, press `S` |
 | `0` | Custom B | Yours |
 | `R` | Restore all | Undoes everything this app changed |
 | `B` | At boot | Keep tweaks after a restart: off by default, asks before switching on |
@@ -94,11 +95,11 @@ page. Switch it off when you are not using USB devices.
 | `R` | Restore all (asks to confirm) |
 | `F` `X` | Up / down |
 | `Z` `C` | Left / right (backlight, governor choice) |
-| `Space` | Tick or untick a tweak |
+| `Space` | Mark or unmark a tweak (`+`) |
 | `Enter` | Toggle the tweak under the cursor / apply the selected set / start a measurement |
-| `A` `U` `N` | Apply ticked, undo ticked, clear ticks (on Measure, `N` clears the results) |
-| `S` | Save ticked tweaks as a custom set |
-| `L` | (Sets page) load a set into the ticks |
+| `A` `U` `N` | Apply marked, undo marked, clear marks (on Measure, `N` clears the results) |
+| `S` | Save marked tweaks as a custom set |
+| `L` | (Sets page) load a set into the marks |
 | `B` | Keep tweaks after restart on / off (asks before switching on) |
 | `T` | Light / dark theme |
 | `Esc` | Back to Status; hold on Status to quit |

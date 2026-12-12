@@ -45,20 +45,22 @@ void TweaksScreen::build_content(lv_obj_t* content) {
         row.box = lv_obj_create(row.background);
         lv_obj_remove_style_all(row.box);
         lv_obj_set_size(row.box, 12, 12);
-        lv_obj_set_pos(row.box, 3, 2);
+        lv_obj_set_pos(row.box, 12, 2);
         lv_obj_set_style_radius(row.box, 2, 0);
         lv_obj_set_style_border_width(row.box, 1, 0);
         lv_obj_clear_flag(row.box, LV_OBJ_FLAG_SCROLLABLE);
 
         row.tick = lv_obj_create(row.box);
         lv_obj_remove_style_all(row.tick);
-        lv_obj_set_size(row.tick, 6, 6);
+        lv_obj_set_size(row.tick, 8, 8);
         lv_obj_center(row.tick);
         lv_obj_set_style_radius(row.tick, 1, 0);
         lv_obj_set_style_bg_opa(row.tick, LV_OPA_COVER, 0);
 
-        row.name = make_label(row.background, 12, false, 21, 0, 128);
-        row.state = make_label(row.background, 12, false, 151, 0, 156);
+        row.mark = make_label(row.background, 12, true, 2, 0, 10);
+        lv_label_set_text(row.mark, "+");
+        row.name = make_label(row.background, 12, false, 29, 0, 126);
+        row.state = make_label(row.background, 12, false, 157, 0, 150);
         lv_obj_set_style_text_align(row.state, LV_TEXT_ALIGN_RIGHT, 0);
     }
 
@@ -93,12 +95,12 @@ void TweaksScreen::refresh() {
         lv_obj_set_style_border_color(row.background, palette.text, 0);
         lv_obj_set_style_border_opa(row.background, is_cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_color(row.box, available ? palette.text : palette.text_disabled, 0);
-        lv_obj_set_style_bg_color(row.tick, palette.primary, 0);
-        if (model.selected(index)) {
-            lv_obj_remove_flag(row.tick, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(row.tick, LV_OBJ_FLAG_HIDDEN);
-        }
+        // The box shows the real state (filled = on); "+" marks a row for A / U / S.
+        const bool is_on = model.status_valid() && status.state == model::ItemState::On;
+        lv_obj_set_style_bg_color(row.tick, status.managed ? palette.success : palette.info, 0);
+        lv_obj_set_flag(row.tick, LV_OBJ_FLAG_HIDDEN, !is_on);
+        lv_obj_set_style_text_color(row.mark, palette.primary, 0);
+        lv_obj_set_flag(row.mark, LV_OBJ_FLAG_HIDDEN, !model.selected(index));
 
         lv_label_set_text(row.name, table[index].label);
         lv_obj_set_style_text_color(row.name, available ? palette.text : palette.text_disabled, 0);
@@ -131,10 +133,10 @@ void TweaksScreen::refresh() {
         lv_label_set_text(hint_, "Working...");
         lv_obj_set_style_text_color(hint_, palette.warning, 0);
     } else if (ticked > 0) {
-        lv_label_set_text_fmt(hint_, "%d ticked:  A apply   U undo   S save as set   N clear", ticked);
+        lv_label_set_text_fmt(hint_, "%d marked:  A apply   U undo   S save as set   N clear", ticked);
         lv_obj_set_style_text_color(hint_, palette.primary, 0);
     } else if (cursor == model::item_index("governor")) {
-        lv_label_set_text(hint_, "Z C choose governor   SPACE tick   ENTER toggle");
+        lv_label_set_text(hint_, "Z C choose governor   SPACE mark   ENTER toggle");
         lv_obj_set_style_text_color(hint_, palette.text_disabled, 0);
     } else {
         // Keys are in the H help; the line is better spent on what the row does.
@@ -215,7 +217,7 @@ bool TweaksScreen::on_key(uint32_t key) {
             return true;
         case 's':
             if (model.selection() == 0) {
-                power().notify("Tick rows with SPACE first", viewmodel::NoticeTone::Warning);
+                power().notify("Mark rows with SPACE first", viewmodel::NoticeTone::Warning);
             } else {
                 power().sets_cursor = static_cast<int>(model::kFirstCustomSet);
                 power().notify("Pick a custom slot, then press S", viewmodel::NoticeTone::Info);
