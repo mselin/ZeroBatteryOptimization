@@ -133,6 +133,8 @@ bool PowerModel::parse_status(std::string_view text) {
     std::string governor_target;
     std::vector<std::string> governors;
     int backlight = -1;
+    // An older helper has no such line: treat that as "not available".
+    Autostart autostart = Autostart::Unavailable;
     int seen = 0;
 
     for (auto line : split(text, '\n')) {
@@ -169,6 +171,11 @@ bool PowerModel::parse_status(std::string_view text) {
                 backlight = static_cast<int>(parsed);
             }
         }
+        else if (fields[0] == "autostart" && fields.size() >= 2) {
+            autostart = fields[1] == "on"    ? Autostart::On
+                        : fields[1] == "off" ? Autostart::Off
+                                             : Autostart::Unavailable;
+        }
     }
 
     if (version.empty() || seen == 0) {
@@ -179,6 +186,7 @@ bool PowerModel::parse_status(std::string_view text) {
     governor_target_ = std::move(governor_target);
     governors_ = std::move(governors);
     backlight_percent_ = backlight;
+    autostart_ = autostart;
     status_valid_ = true;
     return true;
 }

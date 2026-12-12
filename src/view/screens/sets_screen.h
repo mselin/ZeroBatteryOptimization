@@ -23,14 +23,16 @@ public:
     // Shared with the global quick keys.
     static void request_set(viewmodel::PowerViewModel& power, std::size_t index);
     static void request_restore(viewmodel::PowerViewModel& power);
+    // Switches "re-apply at boot" on (after a confirmation) or off.
+    static void request_autostart(viewmodel::PowerViewModel& power);
 
 protected:
     void build_content(lv_obj_t* content) override;
     void refresh() override;
 
 private:
-    static constexpr int kRows = static_cast<int>(model::kSetCount) + 1; // + restore
-    static constexpr int kRowHeight = 18;
+    static constexpr int kRows = static_cast<int>(model::kSetCount) + 2; // + restore, at boot
+    static constexpr int kRowHeight = 15;
 
     struct Row {
         lv_obj_t* background{nullptr};

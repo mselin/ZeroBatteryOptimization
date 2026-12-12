@@ -20,6 +20,10 @@ namespace model {
 
 enum class ItemState { Off, On, Unavailable };
 
+// Whether the boot unit re-applies the runtime tweaks after a reboot.
+// Off is the default; only the user can switch it on.
+enum class Autostart { Unavailable, Off, On };
+
 struct ItemInfo {
     const char* id;    // identifier understood by zbo-helper
     const char* label; // short row label
@@ -74,6 +78,9 @@ public:
     std::string cycle_governor(std::string_view current, int direction) const;
     int backlight_percent() const { return backlight_percent_; }
     void set_backlight_percent(int percent) { backlight_percent_ = percent; }
+    Autostart autostart() const {
+        return autostart_;
+    }
 
     ItemMask managed_mask() const;
     ItemMask on_mask() const;
@@ -101,6 +108,7 @@ private:
     std::string governor_target_;
     std::vector<std::string> governors_;
     int backlight_percent_{-1};
+    Autostart autostart_{Autostart::Unavailable};
     ItemMask selection_{0};
     bool status_valid_{false};
 };

@@ -51,6 +51,15 @@ void test_parse() {
     CHECK(m.item(0).detail == "power save on");
     CHECK(m.item(6).state == model::ItemState::Unavailable);
     CHECK(m.backlight_percent() == 60);
+    // No autostart line (older helper): not available, never assumed on.
+    CHECK(m.autostart() == model::Autostart::Unavailable);
+    CHECK(m.parse_status(std::string(kStatus) + "autostart|off\n"));
+    CHECK(m.autostart() == model::Autostart::Off);
+    CHECK(m.parse_status(std::string(kStatus) + "autostart|on\n"));
+    CHECK(m.autostart() == model::Autostart::On);
+    CHECK(m.parse_status(std::string(kStatus) + "autostart|enabled-runtime\n"));
+    CHECK(m.autostart() == model::Autostart::Unavailable);
+    CHECK(m.parse_status(kStatus));
     CHECK(m.governor_target() == "schedutil");
     CHECK(m.governors().size() == 3);
     CHECK(m.cycle_governor("schedutil", 1) == "performance");
