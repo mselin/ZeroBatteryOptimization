@@ -1,0 +1,903 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""zbo-helper - privileged backend of Zero Battery Optimization.
+
+The GUI runs unprivileged and calls this script through ``sudo -n`` for the
+few operations that need root.  The interface is deliberately narrow:
+
+    zbo-helper status
+    zbo-helper apply <item>[,<item>...]
+    zbo-helper undo  <item>[,<item>...]
+    zbo-helper sync  <item>[,<item>...] | none
+    zbo-helper restore
+    zbo-helper set governor <name>
+    zbo-helper set backlight <percent>
+    zbo-helper boot
+
+Every argument is checked against a fixed whitelist; nothing the caller
+passes is ever used as a path, a unit name or a shell fragment.  The original
+state of each item is recorded *before* it is changed, so every item can be
+undone individually and ``restore`` puts everything back.  The helper never
+reboots the machine.
+
+Independent implementation; the set of tweaks follows
+https://github.com/vasilpetrov/cardputerzero-batt-opt
+"""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+VERSION = "0.1.0"
+
+STATE_DIR = "/var/lib/zero-battery-opt"
+STATE_FILE = STATE_DIR + "/state.json"
+LOCK_FILE = "/run/zero-battery-opt.lock"
+CONFIG_TXT = "/boot/firmware/config.txt"
+JOURNAL_DROPIN = "/etc/systemd/journald.conf.d/zz-zero-battery-opt.conf"
+CPUFREQ_DIR = "/sys/devices/system/cpu/cpufreq"
+BACKLIGHT_DIR = "/sys/class/backlight/backlight"
+LED_DIR = "/sys/class/leds"
+
+SAFE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C"}
+
+GOVERNORS = ("schedutil", "ondemand", "conservative", "powersave", "performance")
+GOVERNOR_PREFERENCE = ("schedutil", "ondemand", "conservative", "powersave")
+GPU_MEM_TARGET = 64
+BACKLIGHT_MIN_PERCENT = 5
+
+BACKGROUND_UNITS = (
+    "cloud-init-local.service",
+    "cloud-init-network.service",
+    "cloud-init-main.service",
+    "cloud-init.service",
+    "cloud-config.service",
+    "cloud-final.service",
+    "cloud-init-hotplugd.socket",
+    "avahi-daemon.service",
+    "avahi-daemon.socket",
+    "rpcbind.service",
+    "rpcbind.socket",
+    "nfs-blkmap.service",
+    "packagekit.service",
+    "cups.service",
+    "cups.socket",
+    "cups.path",
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "man-db.timer",
+)
+
+# Units that must not be started by hand when undoing (boot-time one-shots).
+NO_RUNTIME_START_PREFIXES = ("cloud-",)
+
+ITEM_UNITS = {
+    "bt": ("bluetooth.service",),
+    "services": BACKGROUND_UNITS,
+    "desktop": ("lightdm.service",),
+    "media": ("udisks2.service",),
+}
+
+RAIL_LEDS = {"ext_5v": "ext_5v_out", "grove_5v": "grove_5v_out"}
+
+# Order is the order of the status output and of batch operations.
+ITEMS = (
+    "wifi_ps",
+    "bt",
+    "journal",
+    "services",
+    "governor",
+    "leds",
+    "gpu",
+    "ext_5v",
+    "grove_5v",
+    "desktop",
+    "media",
+    "wifi_radio",
+)
+
+# Items that do not survive a reboot on their own and are re-applied by
+# ``zbo-helper boot`` (zero-battery-opt.service).
+BOOT_ITEMS = ("governor", "leds", "ext_5v", "grove_5v")
+
+UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+GPU_RE = re.compile(r"^gpu_mem=([0-9]+)[ \t]*$")
+
+
+class HelperError(Exception):
+    pass
+
+
+class System:
+    """All access to the outside world goes through here (replaced in tests)."""
+
+    def __init__(self, root=""):
+        self.root = root
+
+    def path(self, p):
+        return self.root + p
+
+    def exists(self, p):
+        return os.path.exists(self.path(p))
+
+    def read(self, p):
+        try:
+            with open(self.path(p), "r", encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return None
+
+    def read_line(self, p):
+        data = self.read(p)
+        return None if data is None else data.strip()
+
+    def write(self, p, data):
+        """Plain write, used for sysfs attributes."""
+        with open(self.path(p), "w", encoding="utf-8") as fh:
+            fh.write(data)
+
+    def write_atomic(self, p, data, mode=0o644):
+        full = self.path(p)
+        os.makedirs(os.path.dirname(full), mode=0o755, exist_ok=True)
+        tmp = full + ".zbo-tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, full)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def remove(self, p):
+        try:
+            os.unlink(self.path(p))
+        except FileNotFoundError:
+            pass
+
+    def listdir(self, p):
+        try:
+            return sorted(os.listdir(self.path(p)))
+        except OSError:
+            return []
+
+    def run(self, argv, timeout=30):
+        """Run a fixed command without a shell. Returns (returncode, stdout)."""
+        try:
+            proc = subprocess.run(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=SAFE_ENV,
+                timeout=timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return 127, ""
+        return proc.returncode, proc.stdout.decode("utf-8", "replace")
+
+    def is_root(self):
+        return os.geteuid() == 0
+
+
+class Helper:
+    def __init__(self, system=None):
+        self.sys = system or System()
+        self.messages = []
+        self.state = {"version": 1, "items": {}}
+
+    # ------------------------------------------------------------ state --
+
+    def load_state(self):
+        raw = self.sys.read(STATE_FILE)
+        if raw:
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict) and isinstance(data.get("items"), dict):
+                    self.state = data
+            except ValueError:
+                self.say("warning: state file unreadable, starting fresh")
+        self.state.setdefault("version", 1)
+        self.state.setdefault("items", {})
+
+    def save_state(self):
+        self.sys.write_atomic(STATE_FILE, json.dumps(self.state, indent=1, sort_keys=True) + "\n")
+
+    def record(self, item, orig):
+        """Remember the original state of an item (only the first time)."""
+        if item not in self.state["items"]:
+            self.state["items"][item] = {"orig": orig, "at": int(time.time())}
+            self.save_state()
+
+    def recorded(self, item):
+        entry = self.state["items"].get(item)
+        return entry.get("orig") if isinstance(entry, dict) else None
+
+    def forget(self, item):
+        if self.state["items"].pop(item, None) is not None:
+            self.save_state()
+
+    def say(self, text):
+        self.messages.append(text)
+
+    # ---------------------------------------------------------- systemd --
+
+    def unit_state(self, unit):
+        code, out = self.sys.run(["systemctl", "is-enabled", unit])
+        enabled = out.strip()
+        if code == 127 or enabled in ("", "not-found"):
+            return None
+        _, out = self.sys.run(["systemctl", "is-active", unit])
+        return {"enabled": enabled, "active": out.strip() == "active"}
+
+    def units_status(self, item):
+        present = 0
+        busy = []
+        for unit in ITEM_UNITS[item]:
+            st = self.unit_state(unit)
+            if st is None:
+                continue
+            present += 1
+            if st["enabled"] in ("enabled", "enabled-runtime") or st["active"]:
+                busy.append(unit)
+        if present == 0:
+            return "na", "not installed"
+        if not busy:
+            return "on", "disabled"
+        short = ", ".join(u.rsplit(".", 1)[0] for u in busy[:2])
+        more = len(busy) - 2
+        return "off", short + (" +%d" % more if more > 0 else "")
+
+    def units_apply(self, item):
+        orig = dict(self.recorded(item) or {})
+        changed = 0
+        for unit in ITEM_UNITS[item]:
+            st = self.unit_state(unit)
+            if st is None:
+                continue
+            was_enabled = st["enabled"] in ("enabled", "enabled-runtime")
+            if not was_enabled and not st["active"]:
+                continue
+            orig.setdefault(unit, {"enabled": was_enabled, "active": st["active"]})
+        if not orig:
+            self.say("%s: nothing to disable" % item)
+            return
+        # Record first, then change.
+        self.state["items"].pop(item, None)
+        self.record(item, orig)
+        for unit in orig:
+            code, _ = self.sys.run(["systemctl", "disable", "--now", unit], timeout=60)
+            changed += 1 if code == 0 else 0
+        self.say("%s: disabled %d unit(s)" % (item, changed))
+
+    def units_undo(self, item):
+        orig = self.recorded(item)
+        if not isinstance(orig, dict):
+            return
+        for unit, st in orig.items():
+            if unit not in ITEM_UNITS[item] or not isinstance(st, dict):
+                continue
+            startable = not unit.startswith(NO_RUNTIME_START_PREFIXES)
+            if st.get("enabled"):
+                self.sys.run(["systemctl", "enable", unit], timeout=60)
+            if st.get("active") and startable:
+                self.sys.run(["systemctl", "start", "--no-block", unit], timeout=60)
+        self.say("%s: restored %d unit(s)" % (item, len(orig)))
+
+    # ------------------------------------------------------------ Wi-Fi --
+
+    def wifi_connections(self):
+        code, out = self.sys.run(["nmcli", "-t", "-f", "UUID,TYPE", "connection", "show", "--active"])
+        if code != 0:
+            return None
+        uuids = []
+        for line in out.splitlines():
+            uuid, _, ctype = line.partition(":")
+            if ctype.strip() == "802-11-wireless" and UUID_RE.match(uuid):
+                uuids.append(uuid)
+        return uuids
+
+    def wifi_powersave(self, uuid):
+        code, out = self.sys.run(["nmcli", "-g", "802-11-wireless.powersave", "connection", "show", uuid])
+        value = out.strip()
+        if code != 0 or not value:
+            return None
+        # nmcli prints either "3" or "3 (enable)" depending on the version.
+        value = value.split()[0]
+        return {"default": 0, "ignore": 1, "disable": 2, "enable": 3}.get(
+            value, int(value) if value.isdigit() else None)
+
+    def wifi_ps_status(self):
+        uuids = self.wifi_connections()
+        if uuids is None:
+            return "na", "no NetworkManager"
+        if not uuids:
+            return "na", "no active Wi-Fi"
+        values = [self.wifi_powersave(u) for u in uuids]
+        if all(v == 3 for v in values):
+            return "on", "power save on"
+        return "off", "power save off"
+
+    def wifi_ps_apply(self):
+        uuids = self.wifi_connections() or []
+        if not uuids:
+            self.say("wifi_ps: no active Wi-Fi connection")
+            return
+        orig = dict(self.recorded("wifi_ps") or {})
+        for uuid in uuids:
+            value = self.wifi_powersave(uuid)
+            if value is not None and value != 3:
+                orig.setdefault(uuid, value)
+        if orig:
+            self.state["items"].pop("wifi_ps", None)
+            self.record("wifi_ps", orig)
+        for uuid in uuids:
+            self.sys.run(["nmcli", "connection", "modify", uuid, "802-11-wireless.powersave", "3"])
+        self.wifi_ps_runtime(True)
+        self.say("wifi_ps: power save enabled")
+
+    def wifi_ps_undo(self):
+        orig = self.recorded("wifi_ps")
+        if not isinstance(orig, dict):
+            return
+        for uuid, value in orig.items():
+            if UUID_RE.match(uuid) and value in (0, 1, 2, 3):
+                self.sys.run(["nmcli", "connection", "modify", uuid,
+                              "802-11-wireless.powersave", str(value)])
+        self.wifi_ps_runtime(False)
+        self.say("wifi_ps: restored")
+
+    def wifi_ps_runtime(self, enable):
+        """Apply to the live interface too, so no reconnect is needed."""
+        for name in self.sys.listdir("/sys/class/net"):
+            if re.match(r"^wlan[0-9]+$", name):
+                self.sys.run(["iw", "dev", name, "set", "power_save", "on" if enable else "off"])
+
+    def wifi_radio_status(self):
+        code, out = self.sys.run(["nmcli", "radio", "wifi"])
+        value = out.strip()
+        if code != 0 or value not in ("enabled", "disabled"):
+            return "na", "no NetworkManager"
+        return ("on", "radio off") if value == "disabled" else ("off", "radio on")
+
+    def wifi_radio_apply(self):
+        state, _ = self.wifi_radio_status()
+        if state == "na":
+            self.say("wifi_radio: not available")
+            return
+        self.record("wifi_radio", {"enabled": state == "off"})
+        self.sys.run(["nmcli", "radio", "wifi", "off"])
+        self.say("wifi_radio: Wi-Fi radio off")
+
+    def wifi_radio_undo(self):
+        orig = self.recorded("wifi_radio")
+        if isinstance(orig, dict) and orig.get("enabled"):
+            self.sys.run(["nmcli", "radio", "wifi", "on"])
+        self.say("wifi_radio: restored")
+
+    # ---------------------------------------------------------- journal --
+
+    JOURNAL_TEXT = (
+        "# Written by zero-battery-opt. Remove with: zbo-helper undo journal\n"
+        "[Journal]\n"
+        "Storage=volatile\n"
+        "RuntimeMaxUse=16M\n"
+    )
+
+    def journal_status(self):
+        if not self.sys.exists("/etc/systemd"):
+            return "na", "no systemd"
+        if self.sys.read(JOURNAL_DROPIN) == self.JOURNAL_TEXT:
+            return "on", "RAM only, 16M"
+        return "off", "written to disk"
+
+    def journal_apply(self):
+        self.record("journal", {"previous": self.sys.read(JOURNAL_DROPIN)})
+        self.sys.write_atomic(JOURNAL_DROPIN, self.JOURNAL_TEXT)
+        self.sys.run(["systemctl", "restart", "systemd-journald"], timeout=60)
+        self.say("journal: volatile storage")
+
+    def journal_undo(self):
+        orig = self.recorded("journal")
+        if not isinstance(orig, dict):
+            return
+        previous = orig.get("previous")
+        if isinstance(previous, str):
+            self.sys.write_atomic(JOURNAL_DROPIN, previous)
+        else:
+            self.sys.remove(JOURNAL_DROPIN)
+        self.sys.run(["systemctl", "restart", "systemd-journald"], timeout=60)
+        self.say("journal: restored")
+
+    # --------------------------------------------------------- governor --
+
+    def policies(self):
+        return [CPUFREQ_DIR + "/" + n for n in self.sys.listdir(CPUFREQ_DIR)
+                if re.match(r"^policy[0-9]+$", n)]
+
+    def available_governors(self):
+        found = []
+        for policy in self.policies():
+            line = self.sys.read_line(policy + "/scaling_available_governors") or ""
+            for name in line.split():
+                if name in GOVERNORS and name not in found:
+                    found.append(name)
+        return found
+
+    def current_governor(self):
+        for policy in self.policies():
+            value = self.sys.read_line(policy + "/scaling_governor")
+            if value:
+                return value
+        return None
+
+    def governor_target(self):
+        available = self.available_governors()
+        wanted = self.state.get("governor")
+        if wanted in available:
+            return wanted
+        for name in GOVERNOR_PREFERENCE:
+            if name in available:
+                return name
+        return None
+
+    def governor_status(self):
+        current = self.current_governor()
+        target = self.governor_target()
+        if current is None or target is None:
+            return "na", "no cpufreq"
+        return ("on" if current == target else "off"), current
+
+    def governor_write(self, name):
+        if name not in GOVERNORS:
+            raise HelperError("governor not allowed")
+        for policy in self.policies():
+            try:
+                self.sys.write(policy + "/scaling_governor", name)
+            except OSError as exc:
+                raise HelperError("cannot set governor: %s" % exc.strerror)
+
+    def governor_apply(self):
+        target = self.governor_target()
+        current = self.current_governor()
+        if target is None or current is None:
+            self.say("governor: not available")
+            return
+        self.record("governor", {"governor": current})
+        self.governor_write(target)
+        self.say("governor: %s" % target)
+
+    def governor_undo(self):
+        orig = self.recorded("governor")
+        if isinstance(orig, dict) and orig.get("governor") in self.available_governors():
+            self.governor_write(orig["governor"])
+        self.say("governor: restored")
+
+    def set_governor(self, name):
+        if name not in GOVERNORS or name not in self.available_governors():
+            raise HelperError("governor not available: choose one of %s"
+                              % ",".join(self.available_governors()))
+        self.state["governor"] = name
+        self.save_state()
+        if "governor" in self.state["items"]:
+            self.governor_write(name)
+        self.say("governor preference: %s" % name)
+
+    # ------------------------------------------------------------- LEDs --
+
+    def led_path(self, name):
+        return LED_DIR + "/" + name
+
+    def led_status(self):
+        act = self.sys.read_line(self.led_path("ACT") + "/brightness")
+        pwr = self.sys.read_line(self.led_path("default-on") + "/brightness")
+        if act is None and pwr is None:
+            return "na", "no LEDs"
+        trigger = self.sys.read_line(self.led_path("ACT") + "/trigger") or ""
+        lit = [v for v in (act, pwr) if v not in (None, "0")]
+        if not lit and (act is None or "[none]" in trigger):
+            return "on", "off"
+        return "off", "active"
+
+    def leds_set_off(self):
+        for name in ("ACT", "default-on"):
+            base = self.led_path(name)
+            if self.sys.read_line(base + "/brightness") is None:
+                continue
+            try:
+                if name == "ACT" and self.sys.exists(base + "/trigger"):
+                    self.sys.write(base + "/trigger", "none")
+                self.sys.write(base + "/brightness", "0")
+            except OSError:
+                pass
+
+    def leds_apply(self):
+        orig = {}
+        for name in ("ACT", "default-on"):
+            base = self.led_path(name)
+            brightness = self.sys.read_line(base + "/brightness")
+            if brightness is None:
+                continue
+            match = re.search(r"\[([A-Za-z0-9_:-]+)\]", self.sys.read_line(base + "/trigger") or "")
+            orig[name] = {"brightness": brightness, "trigger": match.group(1) if match else None}
+        if not orig:
+            self.say("leds: not available")
+            return
+        self.record("leds", orig)
+        self.leds_set_off()
+        self.say("leds: off")
+
+    def leds_undo(self):
+        orig = self.recorded("leds")
+        if not isinstance(orig, dict):
+            return
+        for name in ("ACT", "default-on"):
+            st = orig.get(name)
+            if not isinstance(st, dict):
+                continue
+            base = self.led_path(name)
+            try:
+                brightness = str(st.get("brightness", ""))
+                if brightness.isdigit():
+                    self.sys.write(base + "/brightness", brightness)
+                trigger = st.get("trigger")
+                available = (self.sys.read_line(base + "/trigger") or "").replace("[", "").replace("]", "").split()
+                if isinstance(trigger, str) and trigger in available:
+                    self.sys.write(base + "/trigger", trigger)
+            except OSError:
+                pass
+        self.say("leds: restored")
+
+    # ------------------------------------------------------ 5 V rails ----
+
+    def rail_status(self, item):
+        value = self.sys.read_line(self.led_path(RAIL_LEDS[item]) + "/brightness")
+        if value is None:
+            return "na", "not present"
+        return ("on", "rail off") if value == "0" else ("off", "rail on")
+
+    def rail_apply(self, item):
+        base = self.led_path(RAIL_LEDS[item])
+        value = self.sys.read_line(base + "/brightness")
+        if value is None or not value.isdigit():
+            self.say("%s: not available" % item)
+            return
+        self.record(item, {"brightness": value})
+        try:
+            self.sys.write(base + "/brightness", "0")
+        except OSError as exc:
+            raise HelperError("%s: %s" % (item, exc.strerror))
+        self.say("%s: off" % item)
+
+    def rail_undo(self, item):
+        orig = self.recorded(item)
+        value = str(orig.get("brightness", "")) if isinstance(orig, dict) else ""
+        if value.isdigit():
+            try:
+                self.sys.write(self.led_path(RAIL_LEDS[item]) + "/brightness", value)
+            except OSError:
+                pass
+        self.say("%s: restored" % item)
+
+    # -------------------------------------------------------------- GPU --
+
+    def gpu_value(self):
+        text = self.sys.read(CONFIG_TXT)
+        if text is None:
+            return None
+        for line in text.splitlines():
+            match = GPU_RE.match(line)
+            if match:
+                return int(match.group(1))
+        return None
+
+    def gpu_status(self):
+        value = self.gpu_value()
+        if value is None:
+            return "na", "no gpu_mem line"
+        if value <= GPU_MEM_TARGET:
+            orig = self.recorded("gpu")
+            pending = isinstance(orig, dict) and not orig.get("booted")
+            return "on", "%dM%s" % (value, " (after reboot)" if pending else "")
+        return "off", "%dM" % value
+
+    def gpu_rewrite(self, value):
+        text = self.sys.read(CONFIG_TXT)
+        if text is None:
+            raise HelperError("cannot read config.txt")
+        lines = text.split("\n")
+        done = False
+        for index, line in enumerate(lines):
+            if not done and GPU_RE.match(line):
+                lines[index] = "gpu_mem=%d" % value
+                done = True
+        if not done:
+            raise HelperError("no gpu_mem line in config.txt")
+        self.sys.write_atomic(CONFIG_TXT, "\n".join(lines), mode=0o755)
+
+    def gpu_apply(self):
+        value = self.gpu_value()
+        if value is None:
+            self.say("gpu: no gpu_mem line, skipped")
+            return
+        if value <= GPU_MEM_TARGET:
+            self.say("gpu: already %dM" % value)
+            return
+        backup = STATE_DIR + "/config.txt.orig"
+        if not self.sys.exists(backup):
+            self.sys.write_atomic(backup, self.sys.read(CONFIG_TXT))
+        self.record("gpu", {"gpu_mem": value})
+        self.gpu_rewrite(GPU_MEM_TARGET)
+        self.say("gpu: gpu_mem %d -> %d (reboot needed)" % (value, GPU_MEM_TARGET))
+
+    def gpu_undo(self):
+        orig = self.recorded("gpu")
+        value = orig.get("gpu_mem") if isinstance(orig, dict) else None
+        if isinstance(value, int) and 16 <= value <= 512 and self.gpu_value() is not None:
+            self.gpu_rewrite(value)
+            self.say("gpu: gpu_mem restored to %d (reboot needed)" % value)
+
+    # -------------------------------------------------------- backlight --
+
+    def backlight_max(self):
+        value = self.sys.read_line(BACKLIGHT_DIR + "/max_brightness") or ""
+        return int(value) if value.isdigit() and int(value) > 0 else None
+
+    def backlight_percent(self):
+        maximum = self.backlight_max()
+        value = self.sys.read_line(BACKLIGHT_DIR + "/brightness") or ""
+        if maximum is None or not value.isdigit():
+            return None
+        return max(0, min(100, round(int(value) * 100 / maximum)))
+
+    def set_backlight(self, text):
+        if not re.match(r"^[0-9]{1,3}$", text):
+            raise HelperError("backlight: percent must be a number")
+        percent = max(BACKLIGHT_MIN_PERCENT, min(100, int(text)))
+        maximum = self.backlight_max()
+        current = self.sys.read_line(BACKLIGHT_DIR + "/brightness") or ""
+        if maximum is None or not current.isdigit():
+            raise HelperError("backlight: not available")
+        self.record("backlight", {"brightness": int(current)})
+        raw = max(1, round(maximum * percent / 100))
+        try:
+            self.sys.write(BACKLIGHT_DIR + "/brightness", str(raw))
+        except OSError as exc:
+            raise HelperError("backlight: %s" % exc.strerror)
+        self.state["backlight"] = percent
+        self.save_state()
+        self.say("backlight: %d%%" % percent)
+
+    def backlight_undo(self):
+        orig = self.recorded("backlight")
+        maximum = self.backlight_max()
+        value = orig.get("brightness") if isinstance(orig, dict) else None
+        if isinstance(value, int) and maximum and 1 <= value <= maximum:
+            try:
+                self.sys.write(BACKLIGHT_DIR + "/brightness", str(value))
+            except OSError:
+                pass
+        self.state.pop("backlight", None)
+        self.forget("backlight")
+
+    # ------------------------------------------------------- dispatcher --
+
+    def item_status(self, item):
+        if item in ITEM_UNITS:
+            return self.units_status(item)
+        if item in RAIL_LEDS:
+            return self.rail_status(item)
+        return {
+            "wifi_ps": self.wifi_ps_status,
+            "wifi_radio": self.wifi_radio_status,
+            "journal": self.journal_status,
+            "governor": self.governor_status,
+            "leds": self.led_status,
+            "gpu": self.gpu_status,
+        }[item]()
+
+    def item_apply(self, item):
+        if item in ITEM_UNITS:
+            return self.units_apply(item)
+        if item in RAIL_LEDS:
+            return self.rail_apply(item)
+        return {
+            "wifi_ps": self.wifi_ps_apply,
+            "wifi_radio": self.wifi_radio_apply,
+            "journal": self.journal_apply,
+            "governor": self.governor_apply,
+            "leds": self.leds_apply,
+            "gpu": self.gpu_apply,
+        }[item]()
+
+    def item_undo(self, item):
+        if item not in self.state["items"]:
+            self.say("%s: nothing recorded" % item)
+            return
+        if item in ITEM_UNITS:
+            self.units_undo(item)
+        elif item in RAIL_LEDS:
+            self.rail_undo(item)
+        else:
+            {
+                "wifi_ps": self.wifi_ps_undo,
+                "wifi_radio": self.wifi_radio_undo,
+                "journal": self.journal_undo,
+                "governor": self.governor_undo,
+                "leds": self.leds_undo,
+                "gpu": self.gpu_undo,
+            }[item]()
+        self.forget(item)
+
+    def guarded(self, func, item):
+        try:
+            func(item)
+            return True
+        except HelperError as exc:
+            self.say(str(exc))
+        except OSError as exc:
+            self.say("%s: %s" % (item, exc.strerror or exc))
+        return False
+
+    # ------------------------------------------------------------ verbs --
+
+    def cmd_status(self):
+        lines = ["zbo|%s" % VERSION]
+        for item in ITEMS:
+            try:
+                state, detail = self.item_status(item)
+            except (OSError, ValueError):
+                state, detail = "na", "error"
+            managed = "1" if item in self.state["items"] else "0"
+            lines.append("item|%s|%s|%s|%s" % (item, state, managed, detail.replace("|", "/")))
+        lines.append("governors|%s|%s" % (self.governor_target() or "", ",".join(self.available_governors())))
+        percent = self.backlight_percent()
+        lines.append("backlight|%s" % ("" if percent is None else percent))
+        return lines
+
+    def cmd_apply(self, items):
+        return all([self.guarded(self.item_apply, item) for item in items])
+
+    def cmd_undo(self, items):
+        return all([self.guarded(self.item_undo, item) for item in items])
+
+    def cmd_sync(self, wanted):
+        """Make the managed set equal to `wanted`: undo the rest, apply these."""
+        ok = True
+        for item in ITEMS:
+            if item in self.state["items"] and item not in wanted:
+                ok = self.guarded(self.item_undo, item) and ok
+        for item in ITEMS:
+            if item in wanted:
+                ok = self.guarded(self.item_apply, item) and ok
+        return ok
+
+    def cmd_restore(self):
+        ok = True
+        for item in reversed(ITEMS):
+            if item in self.state["items"]:
+                ok = self.guarded(self.item_undo, item) and ok
+        self.backlight_undo()
+        self.say("restore: done")
+        return ok
+
+    def cmd_boot(self):
+        """Re-apply the runtime-only items after a reboot."""
+        gpu = self.recorded("gpu")
+        if isinstance(gpu, dict) and not gpu.get("booted"):
+            gpu["booted"] = True
+            self.save_state()
+        for item in BOOT_ITEMS:
+            if item not in self.state["items"]:
+                continue
+            try:
+                if item == "governor":
+                    target = self.governor_target()
+                    if target:
+                        self.governor_write(target)
+                elif item == "leds":
+                    self.leds_set_off()
+                else:
+                    self.sys.write(self.led_path(RAIL_LEDS[item]) + "/brightness", "0")
+            except (OSError, HelperError):
+                self.say("boot: %s failed" % item)
+        percent = self.state.get("backlight")
+        maximum = self.backlight_max()
+        if isinstance(percent, int) and maximum and BACKLIGHT_MIN_PERCENT <= percent <= 100:
+            try:
+                self.sys.write(BACKLIGHT_DIR + "/brightness", str(max(1, round(maximum * percent / 100))))
+            except OSError:
+                pass
+        return True
+
+
+def parse_items(text, allow_none=False):
+    if allow_none and text == "none":
+        return []
+    names = text.split(",")
+    if not names or len(names) > len(ITEMS):
+        raise HelperError("bad item list")
+    seen = []
+    for name in names:
+        if name not in ITEMS:
+            raise HelperError("unknown item")
+        if name not in seen:
+            seen.append(name)
+    return seen
+
+
+USAGE = (
+    "usage: zbo-helper status | apply <items> | undo <items> | sync <items>|none |\n"
+    "       restore | set governor <name> | set backlight <percent> | boot\n"
+    "items: " + ",".join(ITEMS)
+)
+
+
+def main(argv, helper=None):
+    helper = helper or Helper()
+    args = argv[1:]
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(USAGE)
+        return 0 if args else 2
+    if any(len(a) > 256 for a in args) or len(args) > 3:
+        print("error: bad arguments", file=sys.stderr)
+        return 2
+
+    verb = args[0]
+    try:
+        if verb == "status" and len(args) == 1:
+            helper.load_state()
+            print("\n".join(helper.cmd_status()))
+            return 0
+
+        if verb == "apply" and len(args) == 2:
+            action = lambda items=parse_items(args[1]): helper.cmd_apply(items)
+        elif verb == "undo" and len(args) == 2:
+            action = lambda items=parse_items(args[1]): helper.cmd_undo(items)
+        elif verb == "sync" and len(args) == 2:
+            action = lambda items=parse_items(args[1], allow_none=True): helper.cmd_sync(items)
+        elif verb == "restore" and len(args) == 1:
+            action = helper.cmd_restore
+        elif verb == "boot" and len(args) == 1:
+            action = helper.cmd_boot
+        elif verb == "set" and len(args) == 3 and args[1] == "governor":
+            action = lambda: helper.set_governor(args[2]) or True
+        elif verb == "set" and len(args) == 3 and args[1] == "backlight":
+            action = lambda: helper.set_backlight(args[2]) or True
+        else:
+            print(USAGE, file=sys.stderr)
+            return 2
+
+        if not helper.sys.is_root():
+            print("error: this command needs root (run through sudo)", file=sys.stderr)
+            return 77
+
+        os.umask(0o022)
+        lock_path = helper.sys.path(LOCK_FILE)
+        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            helper.load_state()
+            ok = action()
+        for line in helper.messages:
+            print(line)
+        return 0 if ok else 1
+    except HelperError as exc:
+        for line in helper.messages:
+            print(line)
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

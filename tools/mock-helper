@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Stand-in for zbo-helper used by the desktop simulator.
+
+Speaks the same protocol as helper/zbo-helper but only edits a JSON file
+(ZBO_MOCK_STATE) and the fake sysfs tree (ZBO_SYSROOT). Never touches the
+real system, never needs root.
+"""
+
+import json
+import os
+import sys
+import time
+
+ITEMS = ("wifi_ps", "bt", "journal", "services", "governor", "leds", "gpu",
+         "ext_5v", "grove_5v", "desktop", "media", "wifi_radio")
+DETAIL = {"wifi_ps": "wlan0", "bt": "", "journal": "volatile", "services": "7 units",
+          "governor": "schedutil", "leds": "2 LEDs", "gpu": "next boot",
+          "ext_5v": "GPIO", "grove_5v": "GPIO", "desktop": "", "media": "udisks2",
+          "wifi_radio": ""}
+GOVERNORS = ("schedutil", "ondemand", "conservative", "powersave", "performance")
+STATE = os.environ.get("ZBO_MOCK_STATE", "/tmp/zbo-mock-state.json")
+SYSROOT = os.environ.get("ZBO_SYSROOT", "")
+
+
+def load():
+    try:
+        with open(STATE) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        # "desktop" starts out already off, "grove_5v" is missing on this fake unit.
+        return {"managed": [], "governor": "performance", "backlight": 80}
+
+
+def save(state):
+    with open(STATE + ".tmp", "w") as handle:
+        json.dump(state, handle)
+    os.replace(STATE + ".tmp", STATE)
+    if SYSROOT:
+        path = SYSROOT + "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+        try:
+            with open(path, "w") as handle:
+                handle.write(state["governor"] + "\n")
+        except OSError:
+            pass
+
+
+def parse(text, allow_none=False):
+    if allow_none and text == "none":
+        return []
+    items = text.split(",")
+    if not items or any(item not in ITEMS for item in items):
+        print("error: unknown item", file=sys.stderr)
+        sys.exit(2)
+    return items
+
+
+def status(state):
+    print("zbo|0.1.0-mock")
+    for item in ITEMS:
+        managed = item in state["managed"]
+        if item == "grove_5v":
+            print("item|grove_5v|na|0|no such rail")
+        elif item == "desktop" and not managed:
+            print("item|desktop|on|0|not installed")
+        else:
+            print("item|%s|%s|%d|%s" % (item, "on" if managed else "off", managed, DETAIL[item]))
+    print("governors|schedutil|" + ",".join(GOVERNORS))
+    print("backlight|%d" % state["backlight"])
+
+
+def apply(state, items):
+    for item in items:
+        if item == "grove_5v":
+            print("grove_5v: not available")
+        elif item not in state["managed"]:
+            state["managed"].append(item)
+            if item == "governor":
+                state["previous_governor"] = state["governor"]
+                state["governor"] = "schedutil"
+            print("%s: applied" % item)
+
+
+def undo(state, items):
+    for item in items:
+        if item in state["managed"]:
+            state["managed"].remove(item)
+            if item == "governor":
+                state["governor"] = state.pop("previous_governor", "performance")
+            print("%s: restored" % item)
+
+
+def main(args):
+    state = load()
+    if args == ["status"]:
+        status(state)
+        return 0
+    time.sleep(0.4)  # the real helper is not instant either
+    if len(args) == 2 and args[0] == "apply":
+        apply(state, parse(args[1]))
+    elif len(args) == 2 and args[0] == "undo":
+        undo(state, parse(args[1]))
+    elif len(args) == 2 and args[0] == "sync":
+        wanted = parse(args[1], allow_none=True)
+        undo(state, [item for item in list(state["managed"]) if item not in wanted])
+        apply(state, wanted)
+    elif args == ["restore"]:
+        undo(state, list(state["managed"]))
+        state["backlight"] = 80
+    elif len(args) == 3 and args[:2] == ["set", "governor"] and args[2] in GOVERNORS:
+        state["governor"] = args[2]
+        print("governor: %s" % args[2])
+    elif len(args) == 3 and args[:2] == ["set", "backlight"] and args[2].isdigit():
+        state["backlight"] = max(5, min(100, int(args[2])))
+        print("backlight: %d%%" % state["backlight"])
+    else:
+        print("error: bad arguments", file=sys.stderr)
+        return 2
+    save(state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

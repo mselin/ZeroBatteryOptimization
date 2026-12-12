@@ -1,0 +1,475 @@
+/*
+ * SPDX-FileCopyrightText: 2026 M5Stack Technology CO LTD
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "app.h"
+
+#include "application_config.h"
+#include "asset_manager.h"
+#include "help_popup.h"
+#include "logger.h"
+#include "linux_input.h"
+#include "screenshot_service.h"
+#include "screen_manager.h"
+#include "base_viewmodel.h"
+#include "confirm_dialog.h"
+#include "power_viewmodel.h"
+#include "sets_screen.h"
+#include "theme.h"
+#include "toast.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <thread>
+
+#if USE_DESKTOP
+#include "desktop_simulator_frame.h"
+#endif
+
+#if !USE_DESKTOP
+#if APP_USE_DRM
+#include "src/drivers/display/drm/lv_linux_drm.h"
+#else
+#include "src/drivers/display/fb/lv_linux_fbdev.h"
+#endif
+#endif
+
+#ifndef APP_FRAMEBUFFER_DEVICE
+#define APP_FRAMEBUFFER_DEVICE "/dev/fb0"
+#endif
+
+#ifndef APP_DRM_DEVICE
+#define APP_DRM_DEVICE "/dev/dri/card0"
+#endif
+
+#ifndef APP_DRM_CONNECTOR_ID
+#define APP_DRM_CONNECTOR_ID -1
+#endif
+
+#ifndef APP_CONFIG_FILE
+#define APP_CONFIG_FILE "zero-battery-opt.conf"
+#endif
+
+namespace app {
+namespace {
+
+// Upper bound for one main-loop sleep; keeps key presses responsive.
+[[maybe_unused]] constexpr uint32_t kMaxIdleSleepMs = 30;
+
+void quit_requested_observer(lv_observer_t* observer, lv_subject_t* subject) {
+    auto* running = static_cast<bool*>(lv_observer_get_user_data(observer));
+    if (running && lv_subject_get_int(subject)) {
+        *running = false;
+    }
+}
+
+struct DarkModePersistence {
+    std::string config_path;
+    bool last_dark_mode;
+};
+
+std::string writable_config_path() {
+#if USE_DESKTOP
+    return APP_CONFIG_FILE;
+#else
+    if (const char* xdg_config_home = std::getenv("XDG_CONFIG_HOME")) {
+        const std::filesystem::path root(xdg_config_home);
+        if (!root.empty() && root.is_absolute()) {
+            return (root / "zero-battery-opt" / "zero-battery-opt.conf").string();
+        }
+    }
+    if (const char* home = std::getenv("HOME")) {
+        const std::filesystem::path root(home);
+        if (!root.empty() && root.is_absolute()) {
+            return (root / ".config" / "zero-battery-opt" / "zero-battery-opt.conf").string();
+        }
+    }
+    return APP_CONFIG_FILE;
+#endif
+}
+
+void persist_dark_mode_observer(lv_observer_t* observer, lv_subject_t* subject) {
+    auto* persistence = static_cast<DarkModePersistence*>(lv_observer_get_user_data(observer));
+    if (!persistence) {
+        return;
+    }
+    const bool dark_mode = lv_subject_get_int(subject) != 0;
+    if (dark_mode == persistence->last_dark_mode) {
+        return;
+    }
+    persistence->last_dark_mode = dark_mode;
+
+    ApplicationConfig config;
+    config.dark_mode = dark_mode;
+    std::string error;
+    if (save_application_config(persistence->config_path, config, error)) {
+        LOG_INFO("saved config: {} (dark_mode={})",
+                 persistence->config_path,
+                 config.dark_mode ? "yes" : "no");
+    } else {
+        LOG_WARN("failed to save config {}: {}", persistence->config_path, error);
+    }
+}
+
+std::string sets_file_path(const std::string& user_config_path) {
+#if USE_DESKTOP
+    if (const char* override_path = std::getenv("ZBO_SETS_FILE")) {
+        return override_path;
+    }
+    std::error_code error;
+    const auto temp = std::filesystem::temp_directory_path(error);
+    return ((error ? std::filesystem::path(".") : temp) / "zbo-sets.conf").string();
+#else
+    return (std::filesystem::path(user_config_path).parent_path() / "sets.conf").string();
+#endif
+}
+
+view::widgets::ToastTone toast_tone(viewmodel::NoticeTone tone) {
+    switch (tone) {
+        case viewmodel::NoticeTone::Success:
+            return view::widgets::ToastTone::Success;
+        case viewmodel::NoticeTone::Warning:
+            return view::widgets::ToastTone::Warning;
+        case viewmodel::NoticeTone::Error:
+            return view::widgets::ToastTone::Error;
+        case viewmodel::NoticeTone::Info:
+        default:
+            return view::widgets::ToastTone::Default;
+    }
+}
+
+// Maps the Cardputer's unshifted arrow keys and vi keys onto logical keys.
+uint32_t normalise_key(uint32_t key) {
+    if (key >= 'A' && key <= 'Z') {
+        key += 'a' - 'A';
+    }
+    switch (key) {
+        case ';':
+        case 'k':
+            return LV_KEY_UP;
+        case '.':
+        case 'j':
+            return LV_KEY_DOWN;
+        case ',':
+            return LV_KEY_LEFT;
+        case '/':
+            return LV_KEY_RIGHT;
+        case '\r':
+        case '\n':
+            return LV_KEY_ENTER;
+        default:
+            return key;
+    }
+}
+
+// Global keys, dialogs and routing of everything else to the visible screen.
+class KeyController {
+public:
+    KeyController(viewmodel::BaseViewModel& view_model,
+                  viewmodel::PowerViewModel& power,
+                  ScreenManager& screens,
+                  AssetManager& assets)
+        : view_model_(view_model),
+          power_(power),
+          screens_(screens),
+          toast_(std::make_unique<view::widgets::Toast>(lv_layer_top(), view_model, assets)),
+          help_popup_(std::make_unique<view::widgets::HelpPopup>(lv_layer_top(), view_model, assets)),
+          confirm_(std::make_unique<view::widgets::ConfirmDialog>(lv_layer_top(), view_model, assets)) {
+        toast_->build();
+        help_popup_->build();
+        confirm_->build();
+        power_.set_ui_hooks(
+            [this](const std::string& message, viewmodel::NoticeTone tone) {
+                toast_->show(message, toast_tone(tone),
+                             tone == viewmodel::NoticeTone::Error ? 4500 : 2200);
+            },
+            [this](const std::string& title, const std::string& body, std::function<void()> action) {
+                toast_->hide();
+                confirm_->show(title, body, std::move(action));
+            });
+        platform::set_global_key_listener(global_key_listener, this);
+        platform::set_key_release_listener(key_release_listener, this);
+    }
+
+    ~KeyController() {
+        platform::clear_key_release_listener(key_release_listener, this);
+        platform::clear_global_key_listener(global_key_listener, this);
+        power_.set_ui_hooks(nullptr, nullptr);
+    }
+
+private:
+    void take_screenshot() {
+        const auto result = platform::screenshot::capture_active_screen();
+        if (result.success) {
+            LOG_INFO("screenshot saved: {}", result.path);
+            toast_->show_highlighted("Saved to ", result.path, "",
+                                     view::widgets::ToastTone::Success, 5200, true);
+        } else {
+            LOG_WARN("screenshot failed: {}", result.error);
+            toast_->show("Screenshot failed: " + result.error,
+                         view::widgets::ToastTone::Error, 3200);
+        }
+    }
+
+    void handle_escape(bool long_pressed) {
+        if (long_pressed) {
+            if (exit_armed_) {
+                toast_->hide();
+                view_model_.request_quit();
+            }
+            return;
+        }
+        escape_down_ = true;
+        exit_armed_ = view_model_.current_page() == model::AppPage::Dashboard;
+        if (exit_armed_) {
+            toast_->show_persistent_highlighted("Hold ", "ESC", " to exit",
+                                                view::widgets::ToastTone::Warning);
+        }
+    }
+
+    bool handle_global(uint32_t key) {
+        if (key >= '1' && key <= '4') {
+            view_model_.show_page(static_cast<model::AppPage>(key - '1'));
+            return true;
+        }
+        if (key >= '5' && key <= '9') {
+            const int index = power_.model().set_for_key(static_cast<char>(key));
+            if (index >= 0) {
+                screen::SetsScreen::request_set(power_, static_cast<std::size_t>(index));
+            }
+            return true;
+        }
+        switch (key) {
+            case '0':
+                screen::SetsScreen::request_restore(power_);
+                return true;
+            case 't':
+                view_model_.toggle_dark_mode();
+                return true;
+            case 'h':
+                toast_->hide();
+                help_popup_->show(view_model_.current_page());
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Always returns true: this app has no focusable widgets to navigate.
+    bool handle_key(uint32_t raw_key, bool long_pressed) {
+        const uint32_t key = normalise_key(raw_key);
+
+        if (key == platform::kKeyPrintScreen) {
+            if (!long_pressed) {
+                take_screenshot();
+            }
+            return true;
+        }
+
+        if (confirm_->visible()) {
+            if (!long_pressed && key == LV_KEY_ENTER) {
+                confirm_->accept();
+            } else if (!long_pressed && key == LV_KEY_ESC) {
+                confirm_->hide();
+            }
+            return true;
+        }
+
+        if (help_popup_->visible()) {
+            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == platform::kKeyHelp ||
+                                  key == LV_KEY_ENTER)) {
+                help_popup_->hide();
+            }
+            return true;
+        }
+
+        if (key == LV_KEY_ESC) {
+            handle_escape(long_pressed);
+            return true;
+        }
+        if (long_pressed) {
+            return true;
+        }
+        if (key == platform::kKeyHelp) {
+            return handle_global('h');
+        }
+        if (!screens_.dispatch_key(key)) {
+            handle_global(key);
+        }
+        return true;
+    }
+
+    void handle_release(uint32_t key) {
+        if (key != LV_KEY_ESC || !escape_down_) {
+            return;
+        }
+        if (exit_armed_) {
+            toast_->hide();
+        } else {
+            view_model_.show_page(model::AppPage::Dashboard);
+        }
+        escape_down_ = false;
+        exit_armed_ = false;
+    }
+
+    static bool global_key_listener(uint32_t key, const char*, bool long_pressed, void* user_data) {
+        auto* controller = static_cast<KeyController*>(user_data);
+        return controller && controller->handle_key(key, long_pressed);
+    }
+
+    static void key_release_listener(uint32_t key, const char*, void* user_data) {
+        auto* controller = static_cast<KeyController*>(user_data);
+        if (controller) {
+            controller->handle_release(key);
+        }
+    }
+
+    viewmodel::BaseViewModel& view_model_;
+    viewmodel::PowerViewModel& power_;
+    ScreenManager& screens_;
+    std::unique_ptr<view::widgets::Toast> toast_;
+    std::unique_ptr<view::widgets::HelpPopup> help_popup_;
+    std::unique_ptr<view::widgets::ConfirmDialog> confirm_;
+    bool escape_down_{false};
+    bool exit_armed_{false};
+};
+
+#if !USE_DESKTOP
+lv_display_t* init_device_display() {
+#if APP_USE_DRM
+    auto* display = lv_linux_drm_create();
+    if (!display) {
+        return nullptr;
+    }
+
+    if (lv_linux_drm_set_file(display, APP_DRM_DEVICE, APP_DRM_CONNECTOR_ID) != LV_RESULT_OK) {
+        lv_display_delete(display);
+        return nullptr;
+    }
+
+    platform::init_key_input(display);
+    return display;
+#else
+    auto* display = lv_linux_fbdev_create();
+    if (!display) {
+        return nullptr;
+    }
+
+    if (lv_linux_fbdev_set_file(display, APP_FRAMEBUFFER_DEVICE) != LV_RESULT_OK) {
+        lv_display_delete(display);
+        return nullptr;
+    }
+
+    platform::init_key_input(display);
+    return display;
+#endif
+}
+#endif
+
+} // namespace
+
+int Application::run() {
+    logger::Logger::init();
+    logger::Logger::set_tag("zbo");
+
+    lv_init();
+
+    AssetManager assets;
+    for (const auto& root : assets.roots()) {
+        LOG_INFO("asset root: {}", root.string());
+    }
+
+    viewmodel::BaseViewModel view_model;
+    const std::string user_config_path = writable_config_path();
+    std::string loaded_config_path = APP_CONFIG_FILE;
+    if (user_config_path != APP_CONFIG_FILE) {
+        std::error_code filesystem_error;
+        if (std::filesystem::is_regular_file(user_config_path, filesystem_error)) {
+            loaded_config_path = user_config_path;
+        }
+    }
+
+    ApplicationConfig config;
+    std::string config_error;
+    if (load_application_config(loaded_config_path, config, config_error)) {
+        view_model.set_dark_mode(config.dark_mode);
+        LOG_INFO("loaded config: {} (dark_mode={})",
+                 loaded_config_path,
+                 config.dark_mode ? "yes" : "no");
+    } else {
+        LOG_WARN("failed to load config {}: {}; using defaults", loaded_config_path, config_error);
+    }
+
+#if USE_DESKTOP
+    DesktopSimulatorFrame simulator_frame(assets);
+    auto* display = simulator_frame.display();
+#else
+    auto* display = init_device_display();
+#endif
+    if (!display) {
+        LOG_ERROR("failed to initialize display");
+        return 1;
+    }
+
+    auto* standard_font = assets.load_standard_font(14);
+    view::apply_lvgl_theme(display,
+                           view_model.is_dark_mode(),
+                           standard_font ? standard_font : LV_FONT_DEFAULT);
+
+#if USE_DESKTOP
+    simulator_frame.bind_dark_mode(view_model.dark_mode_subject());
+#endif
+
+    viewmodel::PowerViewModel power(sets_file_path(user_config_path));
+    ScreenManager screen_manager(view_model, power, assets);
+    screen_manager.start();
+    KeyController keys(view_model, power, screen_manager, assets);
+    power.refresh_status();
+
+    DarkModePersistence dark_mode_persistence{user_config_path, view_model.is_dark_mode()};
+    auto* dark_mode_observer = lv_subject_add_observer(view_model.dark_mode_subject(),
+                                                        persist_dark_mode_observer,
+                                                        &dark_mode_persistence);
+
+    bool running = true;
+    auto* quit_observer = lv_subject_add_observer(view_model.quit_requested_subject(),
+                                                  quit_requested_observer,
+                                                  &running);
+
+    LOG_INFO("LVGL app started at {}x{}", lv_display_get_horizontal_resolution(display),
+             lv_display_get_vertical_resolution(display));
+    while (running
+#if USE_DESKTOP
+           && simulator_frame.process_events()
+#endif
+    ) {
+        const uint32_t idle_ms = lv_timer_handler();
+#if USE_DESKTOP
+        (void)idle_ms;
+        lv_delay_ms(5);
+#else
+        // Really sleep until the next LVGL timer is due. lv_delay_ms() has no
+        // delay callback on the device and would spin a core, which is the
+        // last thing a battery tool should do.
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(std::clamp<uint32_t>(idle_ms, 1, kMaxIdleSleepMs)));
+#endif
+    }
+
+    if (quit_observer) {
+        lv_observer_remove(quit_observer);
+    }
+    if (dark_mode_observer) {
+        lv_observer_remove(dark_mode_observer);
+    }
+
+    return 0;
+}
+
+} // namespace app

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Battery Opt
+Comment=@APP_PACKAGE_DESCRIPTION@
+Exec=/usr/bin/@PROJECT_NAME@
+Icon=share/images/zero-battery-opt.png
+Terminal=false
+Categories=Utility;
+StartupNotify=false

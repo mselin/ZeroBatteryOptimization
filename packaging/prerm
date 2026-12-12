@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ]; then
+    # Put every tweak back before the tool that can undo them disappears.
+    /usr/libexec/zero-battery-opt/zbo-helper restore || \
+        echo "zero-battery-opt: could not restore all settings" >&2
+    if [ -d /run/systemd/system ]; then
+        systemctl disable zero-battery-opt.service >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

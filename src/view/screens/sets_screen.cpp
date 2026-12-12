@@ -1,0 +1,184 @@
+/*
+ * SPDX-License-Identifier: MIT
+ */
+
+#include "sets_screen.h"
+
+#include <algorithm>
+#include <string>
+
+namespace screen {
+namespace {
+
+constexpr int kListWidth = 150;
+constexpr int kRestoreRow = static_cast<int>(model::kSetCount);
+
+} // namespace
+
+SetsScreen::SetsScreen(viewmodel::BaseViewModel& view_model,
+                       viewmodel::PowerViewModel& power,
+                       app::AssetManager& assets)
+    : BaseScreen(view_model, power, assets) {
+    init();
+}
+
+void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index) {
+    auto& model = power.model();
+    const auto& set = model.set(index);
+    if (!model.status_valid()) {
+        power.notify("Helper status not available yet", viewmodel::NoticeTone::Warning);
+        return;
+    }
+    if (set.items == 0) {
+        power.notify(std::string(set.name) + " is empty: tick tweaks, then S on page 3",
+                     viewmodel::NoticeTone::Warning);
+        return;
+    }
+    const model::ItemMask wanted = set.items & model.available_mask();
+    const model::ItemMask dropped = model.managed_mask() & ~wanted;
+    std::string body = "Apply: " + model::mask_to_labels(wanted);
+    if (dropped) {
+        body += "\nUndo: " + model::mask_to_labels(dropped);
+    }
+    power.confirm(true, std::string("Use set \"") + set.name + "\"?", body,
+                  [&power, index] { power.apply_set(index); });
+}
+
+void SetsScreen::request_restore(viewmodel::PowerViewModel& power) {
+    const model::ItemMask managed = power.model().managed_mask();
+    power.confirm(true, "Restore all original settings?",
+                  managed ? "Undo: " + model::mask_to_labels(managed)
+                          : std::string("No tweaks are applied; this only resets the backlight."),
+                  [&power] { power.restore_all(); });
+}
+
+void SetsScreen::build_content(lv_obj_t* content) {
+    for (int i = 0; i < kRows; ++i) {
+        auto& row = rows_[static_cast<std::size_t>(i)];
+        row.background = lv_obj_create(content);
+        lv_obj_remove_style_all(row.background);
+        lv_obj_set_size(row.background, kListWidth, kRowHeight);
+        lv_obj_set_pos(row.background, 2, 1 + i * kRowHeight);
+        lv_obj_set_style_radius(row.background, 3, 0);
+        lv_obj_clear_flag(row.background, LV_OBJ_FLAG_SCROLLABLE);
+        row.key = make_label(row.background, 12, true, 5, 1, 14);
+        row.name = make_label(row.background, 12, false, 22, 1, kListWidth - 24);
+    }
+
+    detail_title_ = make_label(content, 12, true, kListWidth + 10, 2, view::kScreenWidth - kListWidth - 16);
+    detail_ = lv_label_create(content);
+    lv_obj_set_style_text_font(detail_, font(11), 0);
+    lv_label_set_long_mode(detail_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(detail_, kListWidth + 10, 20);
+    lv_obj_set_size(detail_, view::kScreenWidth - kListWidth - 16, kRows * kRowHeight - 20);
+
+    hint_ = make_hint(content);
+}
+
+void SetsScreen::refresh() {
+    const auto palette = colors();
+    auto& model = power().model();
+    int& cursor = power().sets_cursor;
+    cursor = std::clamp(cursor, 0, kRows - 1);
+    const int active = model.active_set();
+
+    for (int i = 0; i < kRows; ++i) {
+        auto& row = rows_[static_cast<std::size_t>(i)];
+        lv_obj_set_style_bg_color(row.background, palette.button, 0);
+        lv_obj_set_style_bg_opa(row.background, i == cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_text_color(row.key, palette.primary, 0);
+        if (i == kRestoreRow) {
+            lv_label_set_text(row.key, "0");
+            lv_label_set_text(row.name, "Restore all");
+            lv_obj_set_style_text_color(row.name, palette.warning, 0);
+            continue;
+        }
+        const auto& set = model.set(static_cast<std::size_t>(i));
+        const char key_text[2] = {set.key, '\0'};
+        lv_label_set_text(row.key, key_text);
+        if (i == active) {
+            lv_label_set_text_fmt(row.name, "%s  (in use)", set.name);
+            lv_obj_set_style_text_color(row.name, palette.success, 0);
+        } else if (set.items == 0) {
+            lv_label_set_text_fmt(row.name, "%s  (empty)", set.name);
+            lv_obj_set_style_text_color(row.name, palette.text_disabled, 0);
+        } else {
+            lv_label_set_text(row.name, set.name);
+            lv_obj_set_style_text_color(row.name, palette.text, 0);
+        }
+    }
+
+    lv_obj_set_style_text_color(detail_title_, palette.text, 0);
+    lv_obj_set_style_text_color(detail_, palette.text, 0);
+    lv_obj_set_style_text_color(hint_, palette.text_disabled, 0);
+    if (cursor == kRestoreRow) {
+        lv_label_set_text(detail_title_, "Undo everything");
+        const auto managed = model.managed_mask();
+        lv_label_set_text(detail_, managed ? model::mask_to_labels(managed, "\n").c_str()
+                                           : "Nothing is applied by this app right now.");
+        lv_label_set_text(hint_, "ENTER restore original settings");
+        return;
+    }
+
+    const auto& set = model.set(static_cast<std::size_t>(cursor));
+    lv_label_set_text_fmt(detail_title_, "%s: %d tweak(s)", set.name, model::mask_count(set.items));
+    if (set.items == 0) {
+        lv_label_set_text(detail_, "Empty slot.\nTick tweaks on page 2,\nthen press S here.");
+    } else {
+        lv_label_set_text(detail_, model::mask_to_labels(set.items, ", ").c_str());
+    }
+    if (power().busy()) {
+        lv_label_set_text(hint_, "Working...");
+        lv_obj_set_style_text_color(hint_, palette.warning, 0);
+    } else if (set.custom) {
+        lv_label_set_text_fmt(hint_, "ENTER apply   L load ticks   S save %d ticked here",
+                              model::mask_count(model.selection()));
+    } else {
+        lv_label_set_text(hint_, "ENTER apply   L load into ticks   (built-in set)");
+    }
+}
+
+bool SetsScreen::on_key(uint32_t key) {
+    auto& model = power().model();
+    int& cursor = power().sets_cursor;
+    const bool on_set = cursor < kRestoreRow;
+    const auto index = static_cast<std::size_t>(cursor);
+    switch (key) {
+        case LV_KEY_UP:
+            cursor = (cursor + kRows - 1) % kRows;
+            power().touch();
+            return true;
+        case LV_KEY_DOWN:
+            cursor = (cursor + 1) % kRows;
+            power().touch();
+            return true;
+        case LV_KEY_ENTER:
+            if (on_set) {
+                request_set(power(), index);
+            } else {
+                request_restore(power());
+            }
+            return true;
+        case 'l':
+            if (on_set && model.set(index).items) {
+                model.set_selection(model.set(index).items);
+                power().notify("Loaded into ticks: edit on page 2", viewmodel::NoticeTone::Info);
+                view_model().show_page(model::AppPage::Tweaks);
+            }
+            return true;
+        case 's':
+            if (!on_set || !model.set(index).custom) {
+                power().notify("Only Custom A / B can be overwritten", viewmodel::NoticeTone::Warning);
+            } else {
+                power().confirm(model.set(index).items != 0,
+                                std::string("Overwrite ") + model.set(index).name + "?",
+                                "New content: " + model::mask_to_labels(model.selection()),
+                                [this, index] { power().save_selection_to(index); });
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
+} // namespace screen

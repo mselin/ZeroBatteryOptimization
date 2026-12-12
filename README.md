@@ -1,0 +1,211 @@
+# Zero Battery Optimization
+
+A keyboard-driven power control app for the **M5Stack Cardputer Zero**
+(Raspberry Pi CM0, 320x170 screen). It shows what the battery is doing right
+now, lets you switch individual power tweaks on and off, and applies whole
+sets of tweaks with one key.
+
+| Status | Tweaks |
+| --- | --- |
+| ![Status page](docs/screenshots/status.png) | ![Tweaks page](docs/screenshots/tweaks.png) |
+| **Sets** | **Measure** |
+| ![Sets page](docs/screenshots/sets.png) | ![Measure page](docs/screenshots/measure.png) |
+
+*Screenshots are from the desktop simulator with simulated battery data.*
+
+> **Status: not yet tested on real hardware.** Everything here was built and
+> exercised in the desktop simulator, and the arm64 `.deb` builds and has the
+> expected contents, but nobody has run it on a Cardputer Zero yet. Sysfs
+> paths (battery gauge, backlight, 5 V rail GPIOs, LEDs) are detected at run
+> time and anything not found is shown as `n/a` instead of guessed. Expect
+> the first on-device run to need small fixes; please open an issue with the
+> output of `sudo /usr/libexec/zero-battery-opt/zbo-helper status`.
+
+## What it does
+
+**Status** shows battery current (mA), charge, voltage, estimated runtime,
+SoC temperature, CPU governor, a 60-second current graph, and the backlight
+level (`,` and `/` change it by 10 %).
+
+**Tweaks** lists every optimization with its current state. Tick several and
+apply or undo them together, or toggle one directly.
+
+| Tweak | What it changes | Notes |
+| --- | --- | --- |
+| Wi-Fi power save | Lets the Wi-Fi chip sleep between beacons | |
+| Bluetooth off | Stops and disables `bluetooth.service` | |
+| Journal in RAM | Keeps the system log off the SD card | Logs are lost at power-off |
+| Background services | Disables cloud-init, avahi, cups, apt timers and similar | |
+| CPU governor | Selects a power-saving governor (choose which with `,` `/`) | |
+| Board LEDs off | Turns the status LEDs off | |
+| GPU memory 64M | Smaller GPU split in `config.txt` | Takes effect after a reboot |
+| Ext 5V rail off | Cuts the external 5 V output | Asks first |
+| Grove 5V off | Cuts power to the Grove port | Asks first |
+| Desktop off | Disables the display manager | Asks first |
+| Automount off | Stops `udisks2` | |
+| Wi-Fi radio off | Turns Wi-Fi off completely | Asks first; drops SSH |
+
+State column: `ON` = applied by this app, `on` = already in that state before
+the app touched it (left alone by undo/restore), `off`, or `n/a` when the
+device does not have the feature.
+
+**Sets** are pre-selected groups applied with one key from any page:
+
+| Key | Set | Contents |
+| --- | --- | --- |
+| `5` | Light | Wi-Fi power save, CPU governor, LEDs off |
+| `6` | Balanced | Light + Bluetooth off, journal in RAM, background services, automount off |
+| `7` | Max battery | Everything except Wi-Fi radio off |
+| `8` | Custom A | Yours: tick tweaks, press `S` |
+| `9` | Custom B | Yours |
+| `0` | Restore all | Undoes everything this app changed |
+
+Applying a set makes the device match it: tweaks in the set are applied and
+tweaks this app applied earlier that are not in the set are undone. Custom
+sets are stored in `sets.conf` next to the app's user config.
+
+**Measure** averages battery current over 30 seconds and compares the last
+two runs, so you can see what a change actually saved.
+
+### The USB hub switch
+
+The largest saving on this device is not software. With the hardware USB hub
+switch on, the reference measurements showed roughly 423 mA idle against
+about 275 mA with it off. The app detects the powered hub from the `dwc2`
+interrupt rate (about 8000/s when on) and shows a reminder on the Status
+page. Switch it off when you are not using USB devices.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| `1` `2` `3` `4` | Status, Tweaks, Sets, Measure |
+| `5`–`9` | Apply a set (asks to confirm) |
+| `0` | Restore all (asks to confirm) |
+| `;` `.` or arrows | Up / down |
+| `,` `/` or arrows | Left / right (backlight, governor choice) |
+| `Space` | Tick or untick a tweak |
+| `Enter` | Toggle the tweak under the cursor / apply the selected set / start a measurement |
+| `A` `U` `X` | Apply ticked, undo ticked, clear ticks |
+| `S` | Save ticked tweaks as a custom set |
+| `L` | (Sets page) load a set into the ticks |
+| `T` | Light / dark theme |
+| `H` | Help |
+| `Esc` | Back to Status; hold on Status to quit |
+
+## Install
+
+Download the `.deb` from the
+[Releases](https://github.com/mselin/ZeroBatteryOptimization/releases) page
+(or build it, below), copy it to the device and run:
+
+```bash
+sudo apt install ./ZeroBatteryOpt_*_arm64.deb
+```
+
+The app appears in the launcher as **Battery Opt**. To remove it and undo
+every tweak it applied: `sudo apt remove zerobatteryopt` (`purge` also
+deletes its saved state).
+
+## Security model
+
+The GUI runs as your normal user and never as root. Privileged changes go
+through one small helper:
+
+- `/usr/libexec/zero-battery-opt/zbo-helper` is a root-owned Python script
+  (run with `-I`, so it ignores the environment and user site packages). It
+  accepts a fixed list of verbs and tweak names and nothing else: no paths,
+  no shell strings, no free-form values. Governor names are checked against
+  what the kernel offers; backlight is clamped to a safe range.
+- `/etc/sudoers.d/zero-battery-opt` allows members of the `sudo` group to
+  run **only that binary** without a password. The package validates the
+  file with `visudo` at install time and removes it if validation fails.
+  Narrow it to a single user if you prefer.
+- Before changing anything the helper records the previous state in
+  `/var/lib/zero-battery-opt/`, so undo and "Restore all" put things back as
+  they were, and things that were already off are not turned on by a restore.
+- `zero-battery-opt.service` re-applies the tweaks that do not survive a
+  reboot on their own (governor, LEDs, 5 V rails). It never reboots the
+  device.
+
+Bear in mind that anyone who can run commands as a `sudo`-group user can use
+the helper to switch these specific things on and off, including Wi-Fi.
+
+You can use the helper directly:
+
+```bash
+sudo /usr/libexec/zero-battery-opt/zbo-helper status
+sudo /usr/libexec/zero-battery-opt/zbo-helper apply wifi_ps,leds
+sudo /usr/libexec/zero-battery-opt/zbo-helper restore
+```
+
+## Build
+
+Requires CMake 3.31 or newer, Ninja and a C++17 compiler.
+
+### Desktop simulator (Linux)
+
+```bash
+sudo apt install build-essential ninja-build libsdl2-dev libfreetype-dev \
+    libpng-dev libjpeg-dev libfmt-dev zlib1g-dev
+cmake --preset linux-x86-64
+cmake --build --preset linux-x86-64-dbg
+tools/run-simulator.sh
+```
+
+`run-simulator.sh` starts the app against a fake sysfs tree and a mock helper
+(`tools/mock-helper`), so nothing on your machine is changed and no sudo is
+needed. Set `ZBO_SIM_HUB=off` to simulate the hub switched off.
+
+### Tests
+
+```bash
+ctest --test-dir build/linux-x86-64 -C Debug --output-on-failure
+```
+
+This runs the model unit tests and the helper tests (the helper is exercised
+against a temporary fake root).
+
+### arm64 package
+
+```bash
+sudo apt install crossbuild-essential-arm64
+cmake --workflow --preset cp0-cross-package
+```
+
+The package is written to `dist/`. The first run downloads the Cardputer Zero
+BSP sysroot and LVGL. `deploy.sh` builds and copies the package to a device
+over SSH (`REMOTE_USER=... REMOTE_HOST=... ./deploy.sh`). Building on the
+device itself works with the `cp0-native` presets.
+
+## Layout
+
+```
+helper/zbo-helper     privileged helper (Python, standard library only)
+packaging/            sudoers rule, systemd unit, maintainer scripts
+src/model/            tweak list, sets, helper protocol parsing (no LVGL)
+src/platform/         helper client, sysfs readers, input and display
+src/viewmodel/        background helper calls, state for the screens
+src/view/             LVGL screens and widgets
+tools/                simulator runner and mock helper
+tests/                model and helper tests
+```
+
+One change from the upstream template worth knowing about: on the device the
+main loop sleeps between LVGL timer runs instead of calling `lv_delay_ms`,
+which has no delay callback under the framebuffer driver and would keep one
+core busy, a poor trait for a battery app.
+
+## Credits
+
+- The choice of tweaks follows
+  [vasilpetrov/cardputerzero-batt-opt](https://github.com/vasilpetrov/cardputerzero-batt-opt),
+  which also provided the hub-switch measurements. This is an independent
+  implementation; no code from that script is included.
+- Built on the [CardputerZero app template](https://github.com/CardputerZero/template)
+  by the M5Stack CardputerZero Community (MIT) and [LVGL](https://lvgl.io).
+- Fonts: see `assets/fonts/LICENSE.txt`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -1,0 +1,5 @@
+# Installed by zero-battery-opt.
+# Lets members of the sudo group run the power helper - and only that one
+# root-owned binary - without a password, so the unprivileged GUI can apply
+# and undo tweaks. The helper accepts a fixed set of verbs and item names.
+%sudo ALL=(root) NOPASSWD: /usr/libexec/zero-battery-opt/zbo-helper

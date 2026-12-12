@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+SUDOERS=/etc/sudoers.d/zero-battery-opt
+
+if [ "$1" = configure ]; then
+    if [ -f "$SUDOERS" ]; then
+        chown root:root "$SUDOERS"
+        chmod 0440 "$SUDOERS"
+        # A broken drop-in would lock everyone out of sudo: never leave one.
+        if command -v visudo >/dev/null 2>&1 && ! visudo -cf "$SUDOERS" >/dev/null 2>&1; then
+            echo "zero-battery-opt: $SUDOERS failed validation, removing it" >&2
+            rm -f "$SUDOERS"
+        fi
+    fi
+    chown root:root /usr/libexec/zero-battery-opt/zbo-helper
+    chmod 0755 /usr/libexec/zero-battery-opt/zbo-helper
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl enable zero-battery-opt.service >/dev/null 2>&1 || true
+    fi
+fi
+
+exit 0

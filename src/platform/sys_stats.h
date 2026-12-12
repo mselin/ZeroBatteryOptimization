@@ -1,0 +1,31 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * Unprivileged readings from sysfs/procfs: battery, SoC temperature, CPU
+ * governor and the USB controller interrupt counter.
+ */
+
+#pragma once
+
+#include <string>
+
+namespace platform {
+
+struct PowerSample {
+    bool battery_present{false};
+    bool charging{false};
+    int percent{-1};
+    bool has_current{false};
+    double current_ma{0.0}; // magnitude; `charging` gives the direction
+    bool has_voltage{false};
+    double voltage_v{0.0};
+    double runtime_hours{-1.0}; // estimate while discharging, -1 if unknown
+    bool has_temperature{false};
+    double temperature_c{0.0};
+    std::string governor;
+    long long usb_interrupts{-1}; // cumulative count for dwc2/dwc_otg, -1 if absent
+};
+
+PowerSample read_power_sample();
+
+} // namespace platform
