@@ -124,7 +124,8 @@ PowerModel::PowerModel()
           {"Max battery", '3', false, kMaxSet},
           {"Custom A", '9', true, 0},
           {"Custom B", '0', true, 0},
-      }} {}
+      }} {
+}
 
 bool PowerModel::parse_status(std::string_view text) {
     std::array<ItemStatus, kItemCount> items{};

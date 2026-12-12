@@ -151,25 +151,25 @@ uint32_t normalise_key(uint32_t key) {
         key += 'a' - 'A';
     }
     switch (key) {
-        case 'f':
-        case ';':
-        case 'k':
-            return LV_KEY_UP;
-        case 'x':
-        case '.':
-        case 'j':
-            return LV_KEY_DOWN;
-        case 'z':
-        case ',':
-            return LV_KEY_LEFT;
-        case 'c':
-        case '/':
-            return LV_KEY_RIGHT;
-        case '\r':
-        case '\n':
-            return LV_KEY_ENTER;
-        default:
-            return key;
+    case 'f':
+    case ';':
+    case 'k':
+        return LV_KEY_UP;
+    case 'x':
+    case '.':
+    case 'j':
+        return LV_KEY_DOWN;
+    case 'z':
+    case ',':
+        return LV_KEY_LEFT;
+    case 'c':
+    case '/':
+        return LV_KEY_RIGHT;
+    case '\r':
+    case '\n':
+        return LV_KEY_ENTER;
+    default:
+        return key;
     }
 }
 
@@ -252,19 +252,19 @@ private:
             return true;
         }
         switch (key) {
-            case 'r':
-                screen::SetsScreen::request_restore(power_);
-                return true;
-            case 't':
-                view_model_.toggle_dark_mode();
-                return true;
-            case '8':
-            case 'h':
-                toast_->hide();
-                help_popup_->show(view_model_.current_page());
-                return true;
-            default:
-                return false;
+        case 'r':
+            screen::SetsScreen::request_restore(power_);
+            return true;
+        case 't':
+            view_model_.toggle_dark_mode();
+            return true;
+        case '8':
+        case 'h':
+            toast_->hide();
+            help_popup_->show(view_model_.current_page());
+            return true;
+        default:
+            return false;
         }
     }
 
@@ -289,8 +289,8 @@ private:
         }
 
         if (help_popup_->visible()) {
-            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == '8' || key == platform::kKeyHelp ||
-                                  key == LV_KEY_ENTER)) {
+            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == '8' ||
+                                  key == platform::kKeyHelp || key == LV_KEY_ENTER)) {
                 help_popup_->hide();
             }
             return true;
