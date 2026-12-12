@@ -158,9 +158,16 @@ void TweaksScreen::apply_mask(model::ItemMask mask) {
         return;
     }
     const auto risky = mask & disruptive_mask() & ~power().model().on_mask();
-    power().confirm(risky != 0,
+    // Kept tweaks come back at every boot, so that always asks first.
+    const bool kept = power().model().autostart() == model::Autostart::On;
+    std::string body;
+    if (risky) {
+        body = "This can cut connectivity or peripherals:\n" + model::mask_to_labels(risky) + "\n";
+    }
+    body += kept ? "Kept after restart (B changes this)." : "Lasts until restart (B changes this).";
+    power().confirm(risky != 0 || kept,
                     "Apply " + std::to_string(model::mask_count(mask)) + " tweak(s)?",
-                    "This can cut connectivity or peripherals:\n" + model::mask_to_labels(risky),
+                    body,
                     [&vm = power(), mask] { vm.apply(mask); });
 }
 

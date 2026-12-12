@@ -65,7 +65,7 @@ device does not have the feature.
 | `9` | Custom A | Yours: tick tweaks, press `S` |
 | `0` | Custom B | Yours |
 | `R` | Restore all | Undoes everything this app changed |
-| `B` | At boot | (Sets page) re-apply tweaks at boot: off by default, asks before switching on |
+| `B` | At boot | Keep tweaks after a restart: off by default, asks before switching on |
 
 Applying a set makes the device match it: tweaks in the set are applied and
 tweaks this app applied earlier that are not in the set are undone. Custom
@@ -98,7 +98,7 @@ page. Switch it off when you are not using USB devices.
 | `A` `U` `N` | Apply ticked, undo ticked, clear ticks (on Measure, `N` clears the results) |
 | `S` | Save ticked tweaks as a custom set |
 | `L` | (Sets page) load a set into the ticks |
-| `B` | (Sets page) re-apply tweaks at boot on / off (asks before switching on) |
+| `B` | Keep tweaks after restart on / off (asks before switching on) |
 | `T` | Light / dark theme |
 | `Esc` | Back to Status; hold on Status to quit |
 
@@ -130,28 +130,36 @@ dpkg-deb -x ZeroBatteryOpt_*_arm64.deb /tmp/zbo
 sudo python3 -I /tmp/zbo/usr/libexec/zero-battery-opt/zbo-helper status
 ```
 
-### Keeping tweaks across reboots (optional)
+### Tweaks end at the next restart (default)
 
-By default nothing from this app runs when the device boots. Governor, LED,
-5 V rail and backlight tweaks are therefore gone after a reboot, and the app
-says so when you apply a set. The other tweaks change system settings
-(disabled services, NetworkManager profile, `config.txt`) and stay until you
-undo them or use **Restore all**.
+By default nothing this app applies outlives a reboot. Services are stopped
+but stay enabled, Wi-Fi settings are changed only on the running system, the
+journal drop-in lives under `/run`, and no boot unit is enabled. If a tweak
+turns out badly, restarting the device gives you the original system back.
 
-To have the runtime tweaks re-applied at boot, go to the **Sets** page and
-press `B` (**At boot**). The app asks for confirmation before it switches
-this on. Press `B` again to switch it off; **Restore all** switches it off
-too. Installing or upgrading the package never switches it on.
+The GPU memory tweak only works through `config.txt` and a reboot, so it is
+unavailable until you switch keeping on.
 
-Behind the key, the helper enables or disables `zero-battery-opt.service`,
-the same as:
+### Keeping tweaks across reboots (opt-in)
 
-```bash
-sudo /usr/libexec/zero-battery-opt/zbo-helper autostart on    # or: off
-```
+Press **B** in the app (the **At boot** row on the Sets page). It asks for confirmation, then:
 
-The unit is a oneshot that only runs once the app has saved some state,
-times out after 30 seconds and never reboots the device.
+- stores the tweaks that are applied now permanently (services disabled,
+  NetworkManager profiles, journald drop-in in `/etc`),
+- enables `zero-battery-opt.service`, a oneshot that re-applies governor,
+  LED and 5 V rail tweaks at boot (30 second timeout, never reboots).
+
+While keeping is on, every apply asks for confirmation and says that the
+change is kept. Press **B** again, or restore all, to switch it off: permanent changes are
+taken back, the unit is disabled, and what is applied stays on until the
+next restart. The Status page shows `until restart` or `kept at boot`.
+
+Installing or upgrading the package never switches keeping on. One
+exception when upgrading from 0.1.4 or older: tweaks that were already
+applied were permanent, so they are treated as kept until you restore them
+or press **B**.
+
+From a shell: `sudo /usr/libexec/zero-battery-opt/zbo-helper autostart on|off`.
 
 ### Recovery
 
@@ -190,8 +198,8 @@ through one small helper:
   enables it. Only `zbo-helper autostart on` does, which the app runs after
   you confirm it on the Sets page; the verb takes `on` or `off` and can only
   touch that one unit, without starting or stopping anything. When enabled,
-  the unit re-applies the tweaks that do not survive a reboot on their own
-  (governor, LEDs, 5 V rails, backlight). It never reboots the device.
+  the unit, once keeping is switched on, re-applies the tweaks that do not
+  survive a reboot on their own (governor, LEDs, 5 V rails, backlight). It never reboots the device.
 
 Bear in mind that anyone who can run commands as a `sudo`-group user can use
 the helper to switch these specific things on and off, including Wi-Fi.

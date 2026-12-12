@@ -20,7 +20,7 @@ namespace model {
 
 enum class ItemState { Off, On, Unavailable };
 
-// Whether the boot unit re-applies the runtime tweaks after a reboot.
+// Whether tweaks are kept (stored permanently, re-applied at boot).
 // Off is the default; only the user can switch it on.
 enum class Autostart { Unavailable, Off, On };
 

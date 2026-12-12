@@ -16,16 +16,18 @@ few operations that need root.  The interface is deliberately narrow:
     zbo-helper boot
     zbo-helper autostart on|off
 
+By default a tweak is applied for the running session only: nothing is
+written that outlasts a restart, so restarting the device always brings it
+back to its own settings.  ``autostart on`` is the opt-in: tweaks are then
+made permanent and the boot unit (zero-battery-opt.service) re-applies the
+ones the kernel forgets.  ``autostart off`` or ``restore`` goes back to the
+default.  The package itself never enables the unit.
+
 Every argument is checked against a fixed whitelist; nothing the caller
 passes is ever used as a path, a unit name or a shell fragment.  The original
 state of each item is recorded *before* it is changed, so every item can be
 undone individually and ``restore`` puts everything back.  The helper never
 reboots the machine.
-
-Nothing is re-applied after a reboot unless the user asked for it:
-``autostart on`` enables the boot unit (zero-battery-opt.service, which runs
-``zbo-helper boot``) and ``autostart off`` or ``restore`` disables it again.
-The package itself never enables the unit.
 
 Independent implementation; the set of tweaks follows
 https://github.com/vasilpetrov/cardputerzero-batt-opt
@@ -46,6 +48,13 @@ STATE_FILE = STATE_DIR + "/state.json"
 LOCK_FILE = "/run/zero-battery-opt.lock"
 CONFIG_TXT = "/boot/firmware/config.txt"
 JOURNAL_DROPIN = "/etc/systemd/journald.conf.d/zz-zero-battery-opt.conf"
+JOURNAL_RUNTIME_DROPIN = "/run/systemd/journald.conf.d/zz-zero-battery-opt.conf"
+BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id"
+BOOT_UNIT = "zero-battery-opt.service"
+
+# How a tweak was applied: for this session only, or kept across restarts.
+RUNTIME = "runtime"
+KEEP = "keep"
 CPUFREQ_DIR = "/sys/devices/system/cpu/cpufreq"
 BACKLIGHT_DIR = "/sys/class/backlight/backlight"
 LED_DIR = "/sys/class/leds"
@@ -110,9 +119,6 @@ ITEMS = (
 # Items that do not survive a reboot on their own and are re-applied by
 # ``zbo-helper boot`` (zero-battery-opt.service).
 BOOT_ITEMS = ("governor", "leds", "ext_5v", "grove_5v")
-
-# The only unit ``autostart`` may enable or disable. Shipped disabled.
-BOOT_UNIT = "zero-battery-opt.service"
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 
@@ -214,6 +220,7 @@ class Helper:
         self.sys = system or System()
         self.messages = []
         self.state = {"version": 1, "items": {}}
+        self.dirty = False
 
     # ------------------------------------------------------------ state --
 
@@ -242,6 +249,39 @@ class Helper:
                     self.say("warning: state file unreadable, starting fresh")
         self.state.setdefault("version", 1)
         self.state.setdefault("items", {})
+        items = self.state["items"]
+        # State written before 0.1.5 has no mode: those tweaks were permanent.
+        legacy = [key for key, entry in items.items() if entry.get("mode") not in (RUNTIME, KEEP)]
+        for key in legacy:
+            items[key]["mode"] = KEEP
+        if not isinstance(self.state.get("keep"), bool):
+            self.state["keep"] = bool(legacy)
+            self.dirty = self.dirty or bool(legacy)
+        # A restart already undid every session-only tweak: forget them.
+        boot_id = self.sys.read_line(BOOT_ID_FILE)
+        if boot_id and self.state.get("boot_id") != boot_id:
+            if self.state.get("boot_id"):
+                for key in [k for k, entry in items.items() if entry["mode"] == RUNTIME]:
+                    del items[key]
+            self.state["boot_id"] = boot_id
+            self.dirty = True
+
+    def keep(self):
+        return self.state.get("keep") is True
+
+    def mode(self):
+        return KEEP if self.keep() else RUNTIME
+
+    def item_mode(self, item):
+        entry = self.state["items"].get(item)
+        return entry.get("mode") if isinstance(entry, dict) else None
+
+    def retag(self, item, mode, orig=None):
+        entry = self.state["items"][item]
+        entry["mode"] = mode
+        if orig is not None:
+            entry["orig"] = orig
+        self.save_state()
 
     def save_state(self):
         self.sys.write_atomic(STATE_FILE, json.dumps(self.state, indent=1, sort_keys=True) + "\n")
@@ -249,7 +289,7 @@ class Helper:
     def record(self, item, orig):
         """Remember the original state of an item (only the first time)."""
         if item not in self.state["items"]:
-            self.state["items"][item] = {"orig": orig, "at": int(time.time())}
+            self.state["items"][item] = {"orig": orig, "at": int(time.time()), "mode": self.mode()}
             self.save_state()
 
     def recorded(self, item):
@@ -274,6 +314,7 @@ class Helper:
         return {"enabled": enabled, "active": out.strip() == "active"}
 
     def units_status(self, item):
+        session = self.item_mode(item) == RUNTIME
         present = 0
         busy = []
         for unit in ITEM_UNITS[item]:
@@ -281,29 +322,40 @@ class Helper:
             if st is None:
                 continue
             present += 1
-            if st["enabled"] in ("enabled", "enabled-runtime") or st["active"]:
+            enabled = st["enabled"] in ("enabled", "enabled-runtime")
+            # Stopped for this session: still enabled, and meant to be.
+            if st["active"] or (enabled and not session):
                 busy.append(unit)
         if present == 0:
             return "na", "not installed"
         if not busy:
-            return "on", "disabled"
+            return "on", "stopped until restart" if session else "disabled"
         short = ", ".join(u.rsplit(".", 1)[0] for u in busy[:2])
         more = len(busy) - 2
         return "off", short + (" +%d" % more if more > 0 else "")
 
     def units_apply(self, item):
+        keep = self.keep()
         orig = dict(self.recorded(item) or {})
         changed = 0
+        present = 0
         for unit in ITEM_UNITS[item]:
             st = self.unit_state(unit)
             if st is None:
                 continue
+            present += 1
             was_enabled = st["enabled"] in ("enabled", "enabled-runtime")
-            if not was_enabled and not st["active"]:
+            # For this session only running units matter; an enabled unit that
+            # is not running is left alone.
+            if not st["active"] and not (keep and was_enabled):
                 continue
             orig.setdefault(unit, {"enabled": was_enabled, "active": st["active"]})
         if not orig:
-            self.say("%s: nothing to disable" % item)
+            if present and not keep:
+                self.record(item, {})
+                self.say("%s: nothing running" % item)
+            else:
+                self.say("%s: nothing to disable" % item)
             return
         # Record first, then change.
         had_record = item in self.state["items"]
@@ -311,7 +363,8 @@ class Helper:
         self.record(item, orig)
         failed = []
         for unit in orig:
-            code, _ = self.sys.run(["systemctl", "disable", "--now", unit], timeout=60)
+            verb = ["disable", "--now"] if keep else ["stop"]
+            code, _ = self.sys.run(["systemctl"] + verb + [unit], timeout=60)
             if code == 0:
                 changed += 1
             else:
@@ -321,7 +374,17 @@ class Helper:
                 # Nothing was touched, so there is nothing to undo later.
                 self.forget(item)
             raise HelperError("%s: could not disable %s" % (item, ", ".join(failed)))
-        self.say("%s: disabled %d unit(s)" % (item, changed))
+        self.retag(item, self.mode())
+        self.say("%s: %s %d unit(s)" % (item, "disabled" if keep else "stopped", changed))
+
+    def units_to_session(self, item):
+        """Kept -> session only: enable again, leave stopped."""
+        orig = self.recorded(item) or {}
+        for unit, st in orig.items():
+            if unit in ITEM_UNITS[item] and isinstance(st, dict) and st.get("enabled"):
+                self.sys.run(["systemctl", "enable", unit], timeout=60)
+        self.retag(item, RUNTIME, {u: st for u, st in orig.items()
+                                   if isinstance(st, dict) and st.get("active")})
 
     def units_undo(self, item):
         orig = self.recorded(item)
@@ -331,7 +394,7 @@ class Helper:
             if unit not in ITEM_UNITS[item] or not isinstance(st, dict):
                 continue
             startable = not unit.startswith(NO_RUNTIME_START_PREFIXES)
-            if st.get("enabled"):
+            if st.get("enabled") and self.item_mode(item) == KEEP:
                 self.sys.run(["systemctl", "enable", unit], timeout=60)
             if st.get("active") and startable:
                 self.sys.run(["systemctl", "start", "--no-block", unit], timeout=60)
@@ -369,6 +432,8 @@ class Helper:
         values = [self.wifi_powersave(u) for u in uuids]
         if all(v == 3 for v in values):
             return "on", "power save on"
+        if self.item_mode("wifi_ps") == RUNTIME:
+            return "on", "on until restart"
         return "off", "power save off"
 
     def wifi_ps_apply(self):
@@ -376,15 +441,26 @@ class Helper:
         if not uuids:
             self.say("wifi_ps: no active Wi-Fi connection")
             return
-        orig = dict(self.recorded("wifi_ps") or {})
+        if not self.keep():
+            # Session only: the live interface, not the saved profile.
+            live = {}
+            for name in self.wlan_names():
+                _, out = self.sys.run(["iw", "dev", name, "get", "power_save"])
+                match = re.search(r"Power save: (on|off)", out)
+                if match:
+                    live[name] = match.group(1)
+            self.record("wifi_ps", {"live": live})
+            self.wifi_ps_runtime(True)
+            self.say("wifi_ps: power save enabled until restart")
+            return
+        orig = {k: v for k, v in (self.recorded("wifi_ps") or {}).items() if k != "live"}
         for uuid in uuids:
             value = self.wifi_powersave(uuid)
             if value is not None and value != 3:
                 orig.setdefault(uuid, value)
         had_record = "wifi_ps" in self.state["items"]
-        if orig:
-            self.state["items"].pop("wifi_ps", None)
-            self.record("wifi_ps", orig)
+        self.state["items"].pop("wifi_ps", None)
+        self.record("wifi_ps", orig)
         failed = 0
         for uuid in uuids:
             code, _ = self.sys.run(
@@ -401,12 +477,14 @@ class Helper:
         orig = self.recorded("wifi_ps")
         if not isinstance(orig, dict):
             return
-        values = []
-        for uuid, value in orig.items():
-            if UUID_RE.match(uuid) and value in (0, 1, 2, 3):
-                values.append(value)
-                self.sys.run(["nmcli", "connection", "modify", uuid,
-                              "802-11-wireless.powersave", str(value)])
+        if self.item_mode("wifi_ps") == RUNTIME:
+            live = orig.get("live") if isinstance(orig.get("live"), dict) else {}
+            for name in self.wlan_names():
+                if live.get(name) == "off":
+                    self.sys.run(["iw", "dev", name, "set", "power_save", "off"])
+            self.say("wifi_ps: restored")
+            return
+        values = self.wifi_ps_profiles_back(orig)
         # Only switch the live interface off when the profile said "disable"
         # before. "default" and "ignore" leave it to the driver, which usually
         # has power save on: forcing it off would draw more than before.
@@ -416,33 +494,91 @@ class Helper:
         else:
             self.say("wifi_ps: restored (live setting follows on reconnect)")
 
+    def wifi_ps_profiles_back(self, orig):
+        values = []
+        for uuid, value in orig.items():
+            if UUID_RE.match(uuid) and value in (0, 1, 2, 3):
+                values.append(value)
+                self.sys.run(["nmcli", "connection", "modify", uuid,
+                              "802-11-wireless.powersave", str(value)])
+        return values
+
+    def wifi_ps_to_session(self):
+        self.wifi_ps_profiles_back(self.recorded("wifi_ps") or {})
+        self.retag("wifi_ps", RUNTIME, {"live": {}})
+
+    def wlan_names(self):
+        return [n for n in self.sys.listdir("/sys/class/net") if re.match(r"^wlan[0-9]+$", n)]
+
     def wifi_ps_runtime(self, enable):
         """Apply to the live interface too, so no reconnect is needed."""
-        for name in self.sys.listdir("/sys/class/net"):
-            if re.match(r"^wlan[0-9]+$", name):
-                self.sys.run(["iw", "dev", name, "set", "power_save", "on" if enable else "off"])
+        for name in self.wlan_names():
+            self.sys.run(["iw", "dev", name, "set", "power_save", "on" if enable else "off"])
 
     def wifi_radio_status(self):
         code, out = self.sys.run(["nmcli", "radio", "wifi"])
         value = out.strip()
         if code != 0 or value not in ("enabled", "disabled"):
             return "na", "no NetworkManager"
-        return ("on", "radio off") if value == "disabled" else ("off", "radio on")
+        if value == "disabled":
+            return "on", "radio off"
+        if self.item_mode("wifi_radio") == RUNTIME:
+            names = self.wlan_names()
+            states = [self.sys.read_line("/sys/class/net/%s/operstate" % n) for n in names]
+            if names and all(state == "down" for state in states):
+                return "on", "off until restart"
+        return "off", "radio on"
+
+    def wifi_radio_session(self, off):
+        """Session only: NetworkManager's radio switch would outlast a restart,
+        so take the interface away from it and bring the link down instead."""
+        for name in self.wlan_names():
+            if off:
+                self.sys.run(["nmcli", "device", "set", name, "managed", "no"])
+                self.sys.run(["ip", "link", "set", name, "down"])
+            else:
+                self.sys.run(["nmcli", "device", "set", name, "managed", "yes"])
 
     def wifi_radio_apply(self):
         state, _ = self.wifi_radio_status()
         if state == "na":
             self.say("wifi_radio: not available")
             return
-        self.record("wifi_radio", {"enabled": state == "off"})
-        self.sys.run(["nmcli", "radio", "wifi", "off"])
-        self.say("wifi_radio: Wi-Fi radio off")
+        if state == "on":
+            self.say("wifi_radio: already off")
+            return
+        if self.keep():
+            self.record("wifi_radio", {"enabled": True})
+            code, _ = self.sys.run(["nmcli", "radio", "wifi", "off"])
+            if code != 0:
+                self.forget("wifi_radio")
+                raise HelperError("wifi_radio: NetworkManager refused the change")
+            self.say("wifi_radio: Wi-Fi radio off")
+        else:
+            if not self.wlan_names():
+                self.say("wifi_radio: no Wi-Fi interface")
+                return
+            self.record("wifi_radio", {"enabled": True})
+            self.wifi_radio_session(True)
+            self.say("wifi_radio: Wi-Fi off until restart")
 
     def wifi_radio_undo(self):
         orig = self.recorded("wifi_radio")
-        if isinstance(orig, dict) and orig.get("enabled"):
+        if self.item_mode("wifi_radio") == RUNTIME:
+            self.wifi_radio_session(False)
+        elif isinstance(orig, dict) and orig.get("enabled"):
             self.sys.run(["nmcli", "radio", "wifi", "on"])
         self.say("wifi_radio: restored")
+
+    def wifi_radio_convert(self, mode):
+        # New switch first, then release the old one: the radio stays off.
+        if mode == KEEP:
+            self.sys.run(["nmcli", "radio", "wifi", "off"])
+            self.wifi_radio_session(False)
+        else:
+            self.wifi_radio_session(True)
+            self.sys.run(["nmcli", "radio", "wifi", "on"])
+        self.retag("wifi_radio", mode)
 
     # ---------------------------------------------------------- journal --
 
@@ -458,25 +594,49 @@ class Helper:
             return "na", "no systemd"
         if self.sys.read(JOURNAL_DROPIN) == self.JOURNAL_TEXT:
             return "on", "RAM only, 16M"
+        if self.sys.read(JOURNAL_RUNTIME_DROPIN) == self.JOURNAL_TEXT:
+            return "on", "RAM only until restart"
         return "off", "written to disk"
 
     def journal_apply(self):
-        self.record("journal", {"previous": self.sys.read(JOURNAL_DROPIN)})
-        self.sys.write_atomic(JOURNAL_DROPIN, self.JOURNAL_TEXT)
+        if self.keep():
+            self.record("journal", {"previous": self.sys.read(JOURNAL_DROPIN)})
+            self.sys.write_atomic(JOURNAL_DROPIN, self.JOURNAL_TEXT)
+        else:
+            # /run is a tmpfs: this drop-in is gone after a restart.
+            self.record("journal", {})
+            self.sys.write_atomic(JOURNAL_RUNTIME_DROPIN, self.JOURNAL_TEXT)
         self.sys.run(["systemctl", "restart", "systemd-journald"], timeout=60)
-        self.say("journal: volatile storage")
+        self.say("journal: volatile storage" + ("" if self.keep() else " until restart"))
 
-    def journal_undo(self):
+    def journal_files_back(self):
         orig = self.recorded("journal")
-        if not isinstance(orig, dict):
+        if self.item_mode("journal") == RUNTIME:
+            self.sys.remove(JOURNAL_RUNTIME_DROPIN)
             return
-        previous = orig.get("previous")
+        previous = orig.get("previous") if isinstance(orig, dict) else None
         if isinstance(previous, str):
             self.sys.write_atomic(JOURNAL_DROPIN, previous)
         else:
             self.sys.remove(JOURNAL_DROPIN)
+
+    def journal_undo(self):
+        self.journal_files_back()
         self.sys.run(["systemctl", "restart", "systemd-journald"], timeout=60)
         self.say("journal: restored")
+
+    def journal_convert(self, mode):
+        # Write the new drop-in before removing the old one; the settings are
+        # the same, so journald does not need a restart.
+        if mode == KEEP:
+            previous = self.sys.read(JOURNAL_DROPIN)
+            self.sys.write_atomic(JOURNAL_DROPIN, self.JOURNAL_TEXT)
+            self.sys.remove(JOURNAL_RUNTIME_DROPIN)
+            self.retag("journal", KEEP, {"previous": previous})
+        else:
+            self.sys.write_atomic(JOURNAL_RUNTIME_DROPIN, self.JOURNAL_TEXT)
+            self.journal_files_back()
+            self.retag("journal", RUNTIME, {})
 
     # --------------------------------------------------------- governor --
 
@@ -666,6 +826,9 @@ class Helper:
         value = self.gpu_value()
         if value is None:
             return "na", "no gpu_mem line"
+        if not self.keep() and "gpu" not in self.state["items"] and value > GPU_MEM_TARGET:
+            # config.txt is read at start-up: there is no session-only form.
+            return "na", "only with keep after restart"
         if value <= GPU_MEM_TARGET:
             orig = self.recorded("gpu")
             pending = isinstance(orig, dict) and not orig.get("booted")
@@ -690,6 +853,9 @@ class Helper:
         value = self.gpu_value()
         if value is None:
             self.say("gpu: no gpu_mem line, skipped")
+            return
+        if not self.keep():
+            self.say("gpu: skipped, only with keep after restart")
             return
         if value <= GPU_MEM_TARGET:
             self.say("gpu: already %dM" % value)
@@ -808,6 +974,64 @@ class Helper:
             }[item]()
         self.forget(item)
 
+    def item_convert(self, item):
+        """Bring an applied item in line with the current keep setting."""
+        mode = self.mode()
+        if self.item_mode(item) == mode:
+            return
+        if item == "gpu":
+            self.item_undo(item)  # only reachable when switching keep off
+        elif item == "wifi_radio":
+            self.wifi_radio_convert(mode)
+        elif item == "journal":
+            self.journal_convert(mode)
+        elif mode == KEEP and (item in ITEM_UNITS or item == "wifi_ps"):
+            self.item_apply(item)  # merges what it adds into the record
+            self.retag(item, KEEP)
+        elif item in ITEM_UNITS:
+            self.units_to_session(item)
+        elif item == "wifi_ps":
+            self.wifi_ps_to_session()
+        else:
+            self.retag(item, mode)  # sysfs only: nothing permanent either way
+
+    def autostart_state(self):
+        """'on', 'off', or 'na' when the boot unit is missing or in an odd state."""
+        if self.keep():
+            return "on"
+        _, out = self.sys.run(["systemctl", "is-enabled", BOOT_UNIT])
+        return "off" if out.strip() in ("enabled", "disabled") else "na"
+
+    def boot_unit(self, enable):
+        """Enable or disable the boot unit. Never starts or stops anything now."""
+        _, out = self.sys.run(["systemctl", "is-enabled", BOOT_UNIT])
+        current = out.strip()
+        if current not in ("enabled", "disabled"):
+            # Masked, missing or otherwise unusual: leave it to the admin.
+            raise HelperError("autostart: boot unit not available")
+        wanted = "enabled" if enable else "disabled"
+        if current != wanted:
+            verb = "enable" if enable else "disable"
+            code, _ = self.sys.run(["systemctl", verb, BOOT_UNIT], timeout=60)
+            _, out = self.sys.run(["systemctl", "is-enabled", BOOT_UNIT])
+            if code != 0 or out.strip() != wanted:
+                raise HelperError("autostart: could not %s the boot unit" % verb)
+
+    def set_autostart(self, enable):
+        """Switch between "tweaks end at restart" and "tweaks are kept"."""
+        if enable:
+            self.boot_unit(True)  # fails before anything is made permanent
+        self.state["keep"] = bool(enable)
+        self.save_state()
+        ok = True
+        for item in ITEMS:
+            if item in self.state["items"]:
+                ok = self.guarded(self.item_convert, item) and ok
+        if not enable:
+            self.boot_unit(False)
+        self.say("autostart: %s" % ("on" if enable else "off"))
+        return ok
+
     def guarded(self, func, item):
         try:
             func(item)
@@ -817,27 +1041,6 @@ class Helper:
         except OSError as exc:
             self.say("%s: %s" % (item, exc.strerror or exc))
         return False
-
-    # -------------------------------------------------------- autostart --
-
-    def autostart_state(self):
-        """'on', 'off', or 'na' when the boot unit is missing or in an odd state."""
-        _, out = self.sys.run(["systemctl", "is-enabled", BOOT_UNIT])
-        return {"enabled": "on", "disabled": "off"}.get(out.strip(), "na")
-
-    def set_autostart(self, enable):
-        """Enable or disable the boot unit. Never starts or stops anything now."""
-        wanted = "on" if enable else "off"
-        current = self.autostart_state()
-        if current == "na":
-            # Masked, missing or otherwise unusual: leave it to the admin.
-            raise HelperError("autostart: boot unit not available")
-        if current != wanted:
-            verb = "enable" if enable else "disable"
-            code, _ = self.sys.run(["systemctl", verb, BOOT_UNIT], timeout=60)
-            if code != 0 or self.autostart_state() != wanted:
-                raise HelperError("autostart: could not %s the boot unit" % verb)
-        self.say("autostart: %s" % wanted)
 
     # ------------------------------------------------------------ verbs --
 
@@ -879,14 +1082,16 @@ class Helper:
             if item in self.state["items"]:
                 ok = self.guarded(self.item_undo, item) and ok
         self.backlight_undo()
-        # Back to the default: nothing runs at boot.
-        if self.autostart_state() == "on":
+        # Back to the default: nothing is kept, nothing runs at boot.
+        if self.keep():
             ok = self.guarded(lambda _: self.set_autostart(False), "autostart") and ok
         self.say("restore: done")
         return ok
 
     def cmd_boot(self):
-        """Re-apply the runtime-only items after a reboot."""
+        """Re-apply the runtime-only items after a reboot (only when kept)."""
+        if not self.keep():
+            return True
         gpu = self.recorded("gpu")
         if isinstance(gpu, dict) and not gpu.get("booted"):
             gpu["booted"] = True
@@ -932,8 +1137,8 @@ def parse_items(text, allow_none=False):
 
 USAGE = (
     "usage: zbo-helper status | apply <items> | undo <items> | sync <items>|none |\n"
-    "       restore | set governor <name> | set backlight <percent> | boot |\n"
-    "       autostart on|off\n"
+    "       restore | set governor <name> | set backlight <percent> |\n"
+    "       boot | autostart on|off\n"
     "items: " + ",".join(ITEMS)
 )
 
@@ -966,7 +1171,7 @@ def main(argv, helper=None):
         elif verb == "boot" and len(args) == 1:
             action = helper.cmd_boot
         elif verb == "autostart" and len(args) == 2 and args[1] in ("on", "off"):
-            action = lambda: helper.set_autostart(args[1] == "on") or True
+            action = lambda: helper.set_autostart(args[1] == "on")
         elif verb == "set" and len(args) == 3 and args[1] == "governor":
             action = lambda: helper.set_governor(args[2]) or True
         elif verb == "set" and len(args) == 3 and args[1] == "backlight":
@@ -999,6 +1204,8 @@ def main(argv, helper=None):
                         raise HelperError("another zbo-helper is still running")
                     time.sleep(0.2)
             helper.load_state()
+            if helper.dirty:
+                helper.save_state()
             ok = action()
         for line in helper.messages:
             print(line)

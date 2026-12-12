@@ -1,7 +1,8 @@
 [Unit]
-Description=Zero Battery Optimization: re-apply runtime power tweaks
+Description=Zero Battery Optimization: re-apply kept power tweaks
 Documentation=https://github.com/mselin/ZeroBatteryOptimization
-# Nothing to do until the app has applied a tweak at least once.
+# Opt-in: enabled by "zbo-helper set boot on" (key B in the app), never by
+# the package. Nothing to do until the app has applied a tweak at least once.
 ConditionPathExists=/var/lib/zero-battery-opt/state.json
 # No After=multi-user.target here: together with WantedBy=multi-user.target
 # that is an ordering cycle, and systemd breaks cycles by dropping jobs.
