@@ -101,7 +101,9 @@ set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${APP_MAINTAINER}")
 set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
 set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
 set(APP_DEBIAN_DEPENDS "libc6, libstdc++6, libgcc-s1, libfreetype6, libpng16-16, libjpeg62-turbo, zlib1g, sudo, python3")
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "network-manager, iw")
+# Suggests, not Recommends: installing this package must never pull in a
+# network stack the device is not already using.
+set(CPACK_DEBIAN_PACKAGE_SUGGESTS "network-manager, iw")
 if(FMT_INCLUDE_DIR AND FMT_LIBRARY)
     string(APPEND APP_DEBIAN_DEPENDS ", libfmt10")
 endif()

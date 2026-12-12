@@ -13,13 +13,19 @@ sets of tweaks with one key.
 
 *Screenshots are from the desktop simulator with simulated battery data.*
 
-> **Status: not yet tested on real hardware.** Everything here was built and
+> **Do not install v0.1.2 or older.** v0.1.2 left a Cardputer Zero stuck on
+> the launcher's M5 STACK start screen. Its launcher icons were 16-bit PNGs,
+> which overflow a buffer in the PNG decoder of older APPLaunch builds, and
+> its boot unit had a systemd ordering cycle and was enabled at install.
+> Both are fixed in 0.1.3. If you are stuck, see [Recovery](#recovery).
+>
+> **Status: 0.1.3 has not been run on real hardware yet.** It was built and
 > exercised in the desktop simulator, and the arm64 `.deb` builds and has the
-> expected contents, but nobody has run it on a Cardputer Zero yet. Sysfs
-> paths (battery gauge, backlight, 5 V rail GPIOs, LEDs) are detected at run
-> time and anything not found is shown as `n/a` instead of guessed. Expect
-> the first on-device run to need small fixes; please open an issue with the
-> output of `sudo /usr/libexec/zero-battery-opt/zbo-helper status`.
+> expected contents. Sysfs paths (battery gauge, backlight, 5 V rail GPIOs,
+> LEDs) are detected at run time and anything not found is shown as `n/a`
+> instead of guessed. Back up your SD card before the first install and read
+> [Install](#install); please open an issue with the output of
+> `sudo /usr/libexec/zero-battery-opt/zbo-helper status`.
 
 ## What it does
 
@@ -107,6 +113,46 @@ The app appears in the launcher as **Battery Opt**. To remove it and undo
 every tweak it applied: `sudo apt remove zerobatteryopt` (`purge` also
 deletes its saved state).
 
+Installing changes nothing about power or boot: no tweak is applied and no
+service is enabled until you ask for it.
+
+If you want to look before you install, unpack the package somewhere
+harmless and run the read-only parts by hand:
+
+```bash
+dpkg-deb -x ZeroBatteryOpt_*_arm64.deb /tmp/zbo
+sudo python3 -I /tmp/zbo/usr/libexec/zero-battery-opt/zbo-helper status
+```
+
+### Keeping tweaks across reboots (optional)
+
+Governor, LED and 5 V rail tweaks are lost on reboot. To have them
+re-applied at boot, enable the unit yourself:
+
+```bash
+sudo systemctl enable zero-battery-opt.service
+```
+
+It is a oneshot that only runs once the app has saved some state, times out
+after 30 seconds and never reboots the device. Disable it again with
+`sudo systemctl disable zero-battery-opt.service`.
+
+### Recovery
+
+If the launcher does not come up after an install and SSH is not reachable,
+power off, put the SD card in another computer and delete these from the
+root partition:
+
+```
+usr/share/APPLaunch/applications/zero_battery_opt.desktop
+usr/share/APPLaunch/share/images/zero-battery-opt*.png
+etc/systemd/system/multi-user.target.wants/zero-battery-opt.service
+```
+
+Alternatively add `systemd.mask=zero-battery-opt.service` to `cmdline.txt`
+on the boot partition to keep the unit from running. Once the device is
+back, clean up with `sudo apt remove zerobatteryopt`.
+
 ## Security model
 
 The GUI runs as your normal user and never as root. Privileged changes go
@@ -124,9 +170,9 @@ through one small helper:
 - Before changing anything the helper records the previous state in
   `/var/lib/zero-battery-opt/`, so undo and "Restore all" put things back as
   they were, and things that were already off are not turned on by a restore.
-- `zero-battery-opt.service` re-applies the tweaks that do not survive a
-  reboot on their own (governor, LEDs, 5 V rails). It never reboots the
-  device.
+- `zero-battery-opt.service` is shipped disabled. If you enable it, it
+  re-applies the tweaks that do not survive a reboot on their own
+  (governor, LEDs, 5 V rails). It never reboots the device.
 
 Bear in mind that anyone who can run commands as a `sudo`-group user can use
 the helper to switch these specific things on and off, including Wi-Fi.

@@ -1,11 +1,16 @@
 [Unit]
 Description=Zero Battery Optimization: re-apply runtime power tweaks
 Documentation=https://github.com/mselin/ZeroBatteryOptimization
-After=multi-user.target NetworkManager.service
+# Nothing to do until the app has applied a tweak at least once.
+ConditionPathExists=/var/lib/zero-battery-opt/state.json
+# No After=multi-user.target here: together with WantedBy=multi-user.target
+# that is an ordering cycle, and systemd breaks cycles by dropping jobs.
+After=NetworkManager.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/libexec/zero-battery-opt/zbo-helper boot
+TimeoutStartSec=30
 ProtectHome=yes
 PrivateTmp=yes
 
