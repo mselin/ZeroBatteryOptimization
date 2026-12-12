@@ -105,7 +105,10 @@ ITEMS = (
 # ``zbo-helper boot`` (zero-battery-opt.service).
 BOOT_ITEMS = ("governor", "leds", "ext_5v", "grove_5v")
 
-UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+
+# How long to wait for another running helper before giving up.
+LOCK_WAIT_S = 20
 GPU_RE = re.compile(r"^gpu_mem=([0-9]+)[ \t]*$")
 
 
@@ -159,6 +162,12 @@ class System:
                 pass
             raise
 
+    def mode(self, p, default):
+        try:
+            return os.stat(self.path(p)).st_mode & 0o777
+        except OSError:
+            return default
+
     def remove(self, p):
         try:
             os.unlink(self.path(p))
@@ -204,10 +213,24 @@ class Helper:
         if raw:
             try:
                 data = json.loads(raw)
-                if isinstance(data, dict) and isinstance(data.get("items"), dict):
-                    self.state = data
+                if not isinstance(data, dict) or not isinstance(data.get("items"), dict):
+                    raise ValueError("unexpected layout")
+                # An entry without a usable "orig" cannot be undone; drop it
+                # rather than trip over it later.
+                data["items"] = {
+                    key: entry
+                    for key, entry in data["items"].items()
+                    if isinstance(entry, dict) and "orig" in entry
+                }
+                self.state = data
             except ValueError:
-                self.say("warning: state file unreadable, starting fresh")
+                # Keep the damaged file: it is the only record of what to undo.
+                kept = STATE_FILE + ".corrupt"
+                try:
+                    os.replace(self.sys.path(STATE_FILE), self.sys.path(kept))
+                    self.say("warning: state file unreadable, kept as %s" % kept)
+                except OSError:
+                    self.say("warning: state file unreadable, starting fresh")
         self.state.setdefault("version", 1)
         self.state.setdefault("items", {})
 
@@ -274,11 +297,21 @@ class Helper:
             self.say("%s: nothing to disable" % item)
             return
         # Record first, then change.
+        had_record = item in self.state["items"]
         self.state["items"].pop(item, None)
         self.record(item, orig)
+        failed = []
         for unit in orig:
             code, _ = self.sys.run(["systemctl", "disable", "--now", unit], timeout=60)
-            changed += 1 if code == 0 else 0
+            if code == 0:
+                changed += 1
+            else:
+                failed.append(unit)
+        if failed:
+            if changed == 0 and not had_record:
+                # Nothing was touched, so there is nothing to undo later.
+                self.forget(item)
+            raise HelperError("%s: could not disable %s" % (item, ", ".join(failed)))
         self.say("%s: disabled %d unit(s)" % (item, changed))
 
     def units_undo(self, item):
@@ -339,11 +372,19 @@ class Helper:
             value = self.wifi_powersave(uuid)
             if value is not None and value != 3:
                 orig.setdefault(uuid, value)
+        had_record = "wifi_ps" in self.state["items"]
         if orig:
             self.state["items"].pop("wifi_ps", None)
             self.record("wifi_ps", orig)
+        failed = 0
         for uuid in uuids:
-            self.sys.run(["nmcli", "connection", "modify", uuid, "802-11-wireless.powersave", "3"])
+            code, _ = self.sys.run(
+                ["nmcli", "connection", "modify", uuid, "802-11-wireless.powersave", "3"])
+            failed += 1 if code != 0 else 0
+        if failed:
+            if failed == len(uuids) and not had_record:
+                self.forget("wifi_ps")
+            raise HelperError("wifi_ps: NetworkManager refused the change")
         self.wifi_ps_runtime(True)
         self.say("wifi_ps: power save enabled")
 
@@ -351,12 +392,20 @@ class Helper:
         orig = self.recorded("wifi_ps")
         if not isinstance(orig, dict):
             return
+        values = []
         for uuid, value in orig.items():
             if UUID_RE.match(uuid) and value in (0, 1, 2, 3):
+                values.append(value)
                 self.sys.run(["nmcli", "connection", "modify", uuid,
                               "802-11-wireless.powersave", str(value)])
-        self.wifi_ps_runtime(False)
-        self.say("wifi_ps: restored")
+        # Only switch the live interface off when the profile said "disable"
+        # before. "default" and "ignore" leave it to the driver, which usually
+        # has power save on: forcing it off would draw more than before.
+        if values and all(value == 2 for value in values):
+            self.wifi_ps_runtime(False)
+            self.say("wifi_ps: restored (power save off)")
+        else:
+            self.say("wifi_ps: restored (live setting follows on reconnect)")
 
     def wifi_ps_runtime(self, enable):
         """Apply to the live interface too, so no reconnect is needed."""
@@ -583,11 +632,13 @@ class Helper:
     def rail_undo(self, item):
         orig = self.recorded(item)
         value = str(orig.get("brightness", "")) if isinstance(orig, dict) else ""
-        if value.isdigit():
+        path = self.led_path(RAIL_LEDS[item]) + "/brightness"
+        if value.isdigit() and self.sys.exists(path):
             try:
-                self.sys.write(self.led_path(RAIL_LEDS[item]) + "/brightness", value)
-            except OSError:
-                pass
+                self.sys.write(path, value)
+            except OSError as exc:
+                # Keep the record, so that the rail can still be restored later.
+                raise HelperError("%s: could not restore: %s" % (item, exc.strerror))
         self.say("%s: restored" % item)
 
     # -------------------------------------------------------------- GPU --
@@ -624,7 +675,7 @@ class Helper:
                 done = True
         if not done:
             raise HelperError("no gpu_mem line in config.txt")
-        self.sys.write_atomic(CONFIG_TXT, "\n".join(lines), mode=0o755)
+        self.sys.write_atomic(CONFIG_TXT, "\n".join(lines), mode=self.sys.mode(CONFIG_TXT, 0o755))
 
     def gpu_apply(self):
         value = self.gpu_value()
@@ -638,15 +689,23 @@ class Helper:
         if not self.sys.exists(backup):
             self.sys.write_atomic(backup, self.sys.read(CONFIG_TXT))
         self.record("gpu", {"gpu_mem": value})
-        self.gpu_rewrite(GPU_MEM_TARGET)
+        try:
+            self.gpu_rewrite(GPU_MEM_TARGET)
+        except (HelperError, OSError):
+            self.forget("gpu")  # nothing was changed
+            raise
         self.say("gpu: gpu_mem %d -> %d (reboot needed)" % (value, GPU_MEM_TARGET))
 
     def gpu_undo(self):
         orig = self.recorded("gpu")
         value = orig.get("gpu_mem") if isinstance(orig, dict) else None
-        if isinstance(value, int) and 16 <= value <= 512 and self.gpu_value() is not None:
-            self.gpu_rewrite(value)
-            self.say("gpu: gpu_mem restored to %d (reboot needed)" % value)
+        if not (isinstance(value, int) and 16 <= value <= 512):
+            return
+        if self.gpu_value() is None:
+            # Keep the record: it is the only place the original value is noted.
+            raise HelperError("gpu: no gpu_mem line in config.txt, original was gpu_mem=%d" % value)
+        self.gpu_rewrite(value)
+        self.say("gpu: gpu_mem restored to %d (reboot needed)" % value)
 
     # -------------------------------------------------------- backlight --
 
@@ -886,8 +945,22 @@ def main(argv, helper=None):
         os.umask(0o022)
         lock_path = helper.sys.path(LOCK_FILE)
         os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-        with open(lock_path, "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        # Root-only and never through a symlink: a lock other users could open
+        # would let them hold it and stall every helper run.
+        lock_fd = os.open(
+            lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+        )
+        with os.fdopen(lock_fd, "w") as lock:
+            os.fchmod(lock.fileno(), 0o600)
+            deadline = time.monotonic() + LOCK_WAIT_S
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise HelperError("another zbo-helper is still running")
+                    time.sleep(0.2)
             helper.load_state()
             ok = action()
         for line in helper.messages:
@@ -897,6 +970,12 @@ def main(argv, helper=None):
         for line in helper.messages:
             print(line)
         print("error: %s" % exc, file=sys.stderr)
+        return 1
+    except Exception as exc:  # pylint: disable=broad-except
+        # Never show a traceback to the GUI; report and fail cleanly.
+        for line in helper.messages:
+            print(line)
+        print("error: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
         return 1
 
 

@@ -161,7 +161,7 @@ void TweaksScreen::apply_mask(model::ItemMask mask) {
     power().confirm(risky != 0,
                     "Apply " + std::to_string(model::mask_count(mask)) + " tweak(s)?",
                     "This can cut connectivity or peripherals:\n" + model::mask_to_labels(risky),
-                    [this, mask] { power().apply(mask); });
+                    [&vm = power(), mask] { vm.apply(mask); });
 }
 
 void TweaksScreen::toggle_now(std::size_t index) {

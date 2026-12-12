@@ -59,12 +59,12 @@ device does not have the feature.
 
 | Key | Set | Contents |
 | --- | --- | --- |
-| `5` | Light | Wi-Fi power save, CPU governor, LEDs off |
-| `6` | Balanced | Light + Bluetooth off, journal in RAM, background services, automount off |
-| `7` | Max battery | Everything except Wi-Fi radio off |
-| `8` | Custom A | Yours: tick tweaks, press `S` |
-| `9` | Custom B | Yours |
-| `0` | Restore all | Undoes everything this app changed |
+| `1` | Light | Wi-Fi power save, CPU governor, LEDs off |
+| `2` | Balanced | Light + Bluetooth off, journal in RAM, background services, automount off |
+| `3` | Max battery | Everything except Wi-Fi radio off |
+| `9` | Custom A | Yours: tick tweaks, press `S` |
+| `0` | Custom B | Yours |
+| `R` | Restore all | Undoes everything this app changed |
 
 Applying a set makes the device match it: tweaks in the set are applied and
 tweaks this app applied earlier that are not in the set are undone. Custom

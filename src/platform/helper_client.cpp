@@ -5,6 +5,7 @@
 
 #include "helper_client.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -24,6 +25,9 @@ constexpr const char* kInstalledHelper = "/usr/libexec/zero-battery-opt/zbo-help
 constexpr const char* kSudo = "/usr/bin/sudo";
 constexpr std::size_t kMaxOutput = 16 * 1024;
 constexpr int kTimeoutMs = 120 * 1000;
+constexpr int kPollStepMs = 250;
+constexpr int kReapTries = 20;
+constexpr int kReapStepMs = 100;
 
 std::vector<std::string> child_environment() {
     std::vector<std::string> env = {
@@ -71,6 +75,7 @@ HelperClient::~HelperClient() {
         stopping_ = true;
         requests_.clear();
     }
+    abort_.store(true);
     wake_.notify_all();
     if (const int pid = child_pid_.load(); pid > 0) {
         kill(pid, SIGTERM);
@@ -119,6 +124,14 @@ void HelperClient::worker_loop() {
 }
 
 HelperResult HelperClient::run(const Request& request) {
+    // Collect helpers that outlived an earlier timeout.
+    abandoned_.erase(std::remove_if(abandoned_.begin(),
+                                    abandoned_.end(),
+                                    [](pid_t old) {
+                                        const pid_t done = waitpid(old, nullptr, WNOHANG);
+                                        return done == old || (done < 0 && errno != EINTR);
+                                    }),
+                     abandoned_.end());
     HelperResult result;
     result.tag = request.tag;
 
@@ -170,17 +183,18 @@ HelperResult HelperClient::run(const Request& request) {
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    deadline - std::chrono::steady_clock::now())
                                    .count();
-        if (remaining <= 0) {
+        if (remaining <= 0 || abort_.load()) {
             timed_out = true;
             break;
         }
+        // Short slices, so that shutting the app down is noticed promptly.
         pollfd descriptor{pipe_fds[0], POLLIN, 0};
-        const int ready = ::poll(&descriptor, 1, static_cast<int>(remaining));
-        if (ready < 0 && errno == EINTR) {
+        const int ready =
+            ::poll(&descriptor, 1, static_cast<int>(std::min<long long>(remaining, kPollStepMs)));
+        if (ready == 0 || (ready < 0 && errno == EINTR)) {
             continue;
         }
-        if (ready <= 0) {
-            timed_out = ready == 0;
+        if (ready < 0) {
             break;
         }
         const ssize_t count = read(pipe_fds[0], buffer, sizeof(buffer));
@@ -198,11 +212,29 @@ HelperResult HelperClient::run(const Request& request) {
     }
     close(pipe_fds[0]);
 
+    // The child runs as root under sudo, so the signal may be refused (EPERM).
+    // Never wait for it without a limit: a helper that hangs must not hang the app.
+    int status = 0;
+    bool reaped = false;
     if (timed_out) {
         kill(pid, SIGTERM);
+        for (int tries = 0; tries < kReapTries && !reaped; ++tries) {
+            const pid_t done = waitpid(pid, &status, WNOHANG);
+            if (done == pid || (done < 0 && errno != EINTR)) {
+                reaped = true;
+            }
+            else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(kReapStepMs));
+            }
+        }
+        if (!reaped) {
+            abandoned_.push_back(pid);
+        }
     }
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    else {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        reaped = true;
     }
     child_pid_.store(0);
 
