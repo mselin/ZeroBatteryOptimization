@@ -29,12 +29,12 @@ HelpText help_for(model::AppPage page) {
         case model::AppPage::Tweaks:
             return {"Tweaks",
                     "F / X\nSPACE\nENTER\nA  /  U\nZ / C\nS\nN",
-                    "Move\nTick or untick the row\nToggle this row now\nApply / undo ticked rows\n"
-                    "Pick governor (on its row)\nSave ticked rows as a set\nClear ticks"};
+                    "Move\nMark the row (+)\nToggle this row now\nApply / undo marked rows\n"
+                    "Pick governor (on its row)\nSave marked rows as a set\nClear marks"};
         case model::AppPage::Sets:
             return {"Sets",
                     "F / X\nENTER\nL\nS\n1 2 3 9 0, R, B",
-                    "Move\nApply the set\nLoad set into the ticks\nSave ticks into a custom slot\n"
+                    "Move\nApply the set\nLoad set into the marks\nSave marks into a custom slot\n"
                     "Work from every page"};
         case model::AppPage::Measure:
             return {"Measure",

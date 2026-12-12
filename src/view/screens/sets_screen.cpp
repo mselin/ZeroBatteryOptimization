@@ -38,7 +38,7 @@ void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index
         return;
     }
     if (set.items == 0) {
-        power.notify(std::string(set.name) + " is empty: tick tweaks, then S on Sets",
+        power.notify(std::string(set.name) + " is empty: mark tweaks, then S on Sets",
                      viewmodel::NoticeTone::Warning);
         return;
     }
@@ -202,7 +202,7 @@ void SetsScreen::refresh() {
     const auto& set = model.set(static_cast<std::size_t>(cursor));
     lv_label_set_text_fmt(detail_title_, "%s: %d tweak(s)", set.name, model::mask_count(set.items));
     if (set.items == 0) {
-        lv_label_set_text(detail_, "Empty slot.\nTick tweaks on Tweaks,\nthen press S here.");
+        lv_label_set_text(detail_, "Empty slot.\nMark tweaks on Tweaks,\nthen press S here.");
     } else {
         lv_label_set_text(detail_, model::mask_to_labels(set.items, ", ").c_str());
     }
@@ -210,10 +210,11 @@ void SetsScreen::refresh() {
         lv_label_set_text(hint_, "Working...");
         lv_obj_set_style_text_color(hint_, palette.warning, 0);
     } else if (set.custom) {
-        lv_label_set_text_fmt(hint_, "ENTER apply   L load ticks   S save %d ticked here",
+        lv_label_set_text_fmt(hint_,
+                              "ENTER apply   L load marks   S save %d marked here",
                               model::mask_count(model.selection()));
     } else {
-        lv_label_set_text(hint_, "ENTER apply   L load into ticks   (built-in set)");
+        lv_label_set_text(hint_, "ENTER apply   L load into marks   (built-in set)");
     }
 }
 
@@ -248,7 +249,7 @@ bool SetsScreen::on_key(uint32_t key) {
         case 'l':
             if (on_set && model.set(index).items) {
                 model.set_selection(model.set(index).items);
-                power().notify("Loaded into ticks: edit here", viewmodel::NoticeTone::Info);
+                power().notify("Loaded into marks: edit here", viewmodel::NoticeTone::Info);
                 view_model().show_page(model::AppPage::Tweaks);
             }
             return true;

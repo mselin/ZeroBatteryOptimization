@@ -11,7 +11,7 @@
 
 namespace screen {
 
-// One row per optimisation: a tick box for batch actions plus the live state.
+// One row per optimisation: a box showing the live state, a "+" mark for batch actions.
 class TweaksScreen final : public BaseScreen {
 public:
     TweaksScreen(viewmodel::BaseViewModel& view_model,
@@ -30,7 +30,8 @@ private:
 
     struct Row {
         lv_obj_t* box{nullptr};
-        lv_obj_t* tick{nullptr};
+        lv_obj_t* tick{nullptr}; // fill of the state box
+        lv_obj_t* mark{nullptr};
         lv_obj_t* name{nullptr};
         lv_obj_t* state{nullptr};
         lv_obj_t* background{nullptr};
