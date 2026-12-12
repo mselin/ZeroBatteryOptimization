@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Create a release from this run, e.g. v0.1.2 (leave empty for a normal build)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -113,16 +118,23 @@ jobs:
           path: dist/*.deb
           if-no-files-found: error
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         # The repository uses immutable releases: assets cannot be added once a
         # release is published, so create a draft with the package, then publish.
+        # When started by hand the tag is created here, on the commit that was built.
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            echo "::error::Release ${GITHUB_REF_NAME} already exists. Push only the tag and let this job create the release."
+          version=$(sed -n 's/^project(.* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "${RELEASE_TAG}" != "v${version}" ]; then
+            echo "::error::Tag ${RELEASE_TAG} does not match the project version ${version} in CMakeLists.txt."
             exit 1
           fi
-          gh release create "${GITHUB_REF_NAME}" dist/*.deb --draft --verify-tag --generate-notes
-          gh release edit "${GITHUB_REF_NAME}" --draft=false
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "::error::Release ${RELEASE_TAG} already exists and cannot be changed. Bump the version and release again."
+            exit 1
+          fi
+          gh release create "${RELEASE_TAG}" dist/*.deb --draft --target "${GITHUB_SHA}" --generate-notes
+          gh release edit "${RELEASE_TAG}" --draft=false
