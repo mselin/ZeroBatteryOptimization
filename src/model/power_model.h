@@ -1,5 +1,6 @@
 /*
- * SPDX-License-Identifier: MIT
+ * SPDX-FileCopyrightText: 2026 mselin
+ * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Plain C++ state for the power tweaks: what the root helper reports, which
  * rows the user ticked, and the optimisation sets. No LVGL, no I/O besides the

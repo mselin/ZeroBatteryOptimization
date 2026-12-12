@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-FileCopyrightText: 2026 mselin
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Host-side checks for the plain C++ model (no LVGL needed).
 
 #include "power_model.h"

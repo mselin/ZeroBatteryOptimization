@@ -1,5 +1,6 @@
 /*
- * SPDX-License-Identifier: MIT
+ * SPDX-FileCopyrightText: 2026 mselin
+ * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Glue between the screens, the plain PowerModel, the root helper and the
  * sysfs readings. Screens observe revision_subject() and redraw from the

@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 mselin
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Runs the desktop simulator against a fake battery/sysfs tree and the mock
 # helper, so the whole UI can be exercised without a device and without root.
 #

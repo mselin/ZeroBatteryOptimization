@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
-# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 mselin
+# SPDX-License-Identifier: GPL-3.0-or-later
 """zbo-helper - privileged backend of Zero Battery Optimization.
 
 The GUI runs unprivileged and calls this script through ``sudo -n`` for the

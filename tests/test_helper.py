@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 mselin
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Tests for helper/zbo-helper against a fake root tree and fake commands.
 
 Run with:  python3 -m unittest discover -s tests -v

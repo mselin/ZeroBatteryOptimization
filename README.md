@@ -208,4 +208,15 @@ core busy, a poor trait for a battery app.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Copyright (C) 2026 mselin.
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version. It is distributed without any warranty. See
+[LICENSE](LICENSE).
+
+Files that come from the CardputerZero app template keep their original MIT
+licence and M5Stack copyright headers; that licence text is in
+[LICENSES/MIT.txt](LICENSES/MIT.txt). Each source file states its licence in
+an SPDX header.

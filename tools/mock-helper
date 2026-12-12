@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
-# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 mselin
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Stand-in for zbo-helper used by the desktop simulator.
 
 Speaks the same protocol as helper/zbo-helper but only edits a JSON file

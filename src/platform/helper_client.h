@@ -1,5 +1,6 @@
 /*
- * SPDX-License-Identifier: MIT
+ * SPDX-FileCopyrightText: 2026 mselin
+ * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Runs zbo-helper off the UI thread. Read-only "status" runs the helper
  * directly; everything else goes through `sudo -n` and the package's sudoers
