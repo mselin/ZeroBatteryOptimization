@@ -117,9 +117,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
+        # The repository uses immutable releases: assets cannot be added once a
+        # release is published, so create a draft with the package, then publish.
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" dist/*.deb --clobber
-          else
-            gh release create "${GITHUB_REF_NAME}" dist/*.deb --generate-notes
+            echo "::error::Release ${GITHUB_REF_NAME} already exists. Push only the tag and let this job create the release."
+            exit 1
           fi
+          gh release create "${GITHUB_REF_NAME}" dist/*.deb --draft --verify-tag --generate-notes
+          gh release edit "${GITHUB_REF_NAME}" --draft=false
