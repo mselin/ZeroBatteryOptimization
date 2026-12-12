@@ -57,6 +57,8 @@ private:
     std::deque<HelperResult> results_;
     std::atomic<int> pending_{0};
     std::atomic<int> child_pid_{0};
+    std::atomic<bool> abort_{false};
+    std::vector<int> abandoned_; // worker thread only
     bool stopping_{false};
     std::thread worker_;
 };

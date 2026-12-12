@@ -239,7 +239,7 @@ private:
     }
 
     bool handle_global(uint32_t key) {
-        // Keys 4 to 8 sit under the five labels of the bottom bar.
+        // Keys 4 to 7 sit under the five labels of the bottom bar.
         if (key >= '4' && key <= '7') {
             view_model_.show_page(static_cast<model::AppPage>(key - '4'));
             return true;

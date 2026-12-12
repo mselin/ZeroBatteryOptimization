@@ -363,6 +363,108 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(self.run_helper("apply", "bt")[0], 0)
         self.assertIn("bt", self.state()["items"])
 
+    def test_corrupt_state_file_is_kept_aside(self):
+        put(self.root, zbo.STATE_FILE, "{not json")
+        code, out, _ = self.run_helper("apply", "bt")
+        self.assertEqual(code, 0)
+        self.assertEqual(get(self.root, zbo.STATE_FILE + ".corrupt"), "{not json")
+        self.assertIn("kept as", out)
+
+    def test_state_entries_of_the_wrong_shape_are_dropped(self):
+        put(self.root, zbo.STATE_FILE, json.dumps({"version": 1, "items": {"bt": "x", "leds": {}}}))
+        self.assertEqual(self.run_helper("restore")[0], 0)
+        self.assertEqual(self.run_helper("apply", "bt")[0], 0)
+        self.assertIsInstance(self.state()["items"]["bt"]["orig"], dict)
+
+    def test_lock_file_is_root_only(self):
+        self.assertEqual(self.run_helper("apply", "bt")[0], 0)
+        mode = os.stat(self.root + zbo.LOCK_FILE).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+    def test_lock_file_is_not_followed_through_a_symlink(self):
+        target = os.path.join(self.root, "victim")
+        put(self.root, "/victim", "keep")
+        os.symlink(target, self.root + zbo.LOCK_FILE)
+        code, _, err = self.run_helper("apply", "bt")
+        self.assertEqual(code, 1)
+        self.assertIn("error:", err)
+        self.assertEqual(get(self.root, "/victim"), "keep")
+
+    def test_a_held_lock_fails_instead_of_waiting_forever(self):
+        import fcntl
+
+        old = zbo.LOCK_WAIT_S
+        zbo.LOCK_WAIT_S = 0.3
+        try:
+            with open(self.root + zbo.LOCK_FILE, "w") as other:
+                fcntl.flock(other, fcntl.LOCK_EX)
+                code, _, err = self.run_helper("apply", "bt")
+        finally:
+            zbo.LOCK_WAIT_S = old
+        self.assertEqual(code, 1)
+        self.assertIn("still running", err)
+
+    def test_unexpected_exception_is_reported_without_traceback(self):
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("kaboom")
+
+        self.fake.write_atomic = boom
+        code, _, err = self.run_helper("apply", "bt")
+        self.assertEqual(code, 1)
+        self.assertIn("error: RuntimeError: kaboom", err)
+
+    def test_failed_disable_is_an_error_and_not_recorded(self):
+        real = self.fake.systemctl
+
+        def failing(args):
+            return (1, "") if args[0] == "disable" else real(args)
+
+        self.fake.systemctl = failing
+        code, out, _ = self.run_helper("apply", "bt")
+        self.assertEqual(code, 1)
+        self.assertIn("could not disable", out)
+        self.assertEqual(self.status()["bt"][1], "0")
+
+    def test_refused_wifi_change_is_an_error_and_not_recorded(self):
+        real = self.fake.nmcli
+
+        def failing(args):
+            return (4, "") if args[:2] == ["connection", "modify"] else real(args)
+
+        self.fake.nmcli = failing
+        self.assertEqual(self.run_helper("apply", "wifi_ps")[0], 1)
+        self.assertEqual(self.status()["wifi_ps"][1], "0")
+
+    def test_wifi_undo_leaves_live_power_save_alone_unless_it_was_disabled(self):
+        self.assertEqual(self.run_helper("apply", "wifi_ps")[0], 0)
+        self.fake.calls.clear()
+        self.assertEqual(self.run_helper("undo", "wifi_ps")[0], 0)
+        self.assertNotIn(["iw", "dev", "wlan0", "set", "power_save", "off"], self.fake.calls)
+
+        self.fake.powersave[WIFI_UUID] = "2"
+        self.assertEqual(self.run_helper("apply", "wifi_ps")[0], 0)
+        self.assertEqual(self.run_helper("undo", "wifi_ps")[0], 0)
+        self.assertIn(["iw", "dev", "wlan0", "set", "power_save", "off"], self.fake.calls)
+
+    def test_gpu_undo_keeps_the_record_when_the_line_is_gone(self):
+        put(self.root, zbo.CONFIG_TXT, "gpu_mem=128\n")
+        self.assertEqual(self.run_helper("apply", "gpu")[0], 0)
+        put(self.root, zbo.CONFIG_TXT, "# nothing here\n")
+        code, out, _ = self.run_helper("undo", "gpu")
+        self.assertEqual(code, 1)
+        self.assertIn("original was gpu_mem=128", out)
+        self.assertEqual(self.state()["items"]["gpu"]["orig"], {"gpu_mem": 128})
+
+    def test_gpu_rewrite_keeps_the_file_mode(self):
+        put(self.root, zbo.CONFIG_TXT, "gpu_mem=128\n")
+        os.chmod(self.root + zbo.CONFIG_TXT, 0o644)
+        self.assertEqual(self.run_helper("apply", "gpu")[0], 0)
+        self.assertEqual(os.stat(self.root + zbo.CONFIG_TXT).st_mode & 0o777, 0o644)
+
+    def test_uuid_pattern_is_strict(self):
+        self.assertTrue(zbo.UUID_RE.match(WIFI_UUID))
+        self.assertFalse(zbo.UUID_RE.match("-" * 36))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,11 +31,15 @@ void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index
         return;
     }
     if (set.items == 0) {
-        power.notify(std::string(set.name) + " is empty: tick tweaks, then S on page 3",
+        power.notify(std::string(set.name) + " is empty: tick tweaks, then S on Sets",
                      viewmodel::NoticeTone::Warning);
         return;
     }
     const model::ItemMask wanted = set.items & model.available_mask();
+    if (wanted == 0) {
+        power.notify("Nothing in this set is available on this device", viewmodel::NoticeTone::Warning);
+        return;
+    }
     const model::ItemMask dropped = model.managed_mask() & ~wanted;
     std::string body = "Apply: " + model::mask_to_labels(wanted);
     if (dropped) {
@@ -174,7 +178,7 @@ bool SetsScreen::on_key(uint32_t key) {
                 power().confirm(model.set(index).items != 0,
                                 std::string("Overwrite ") + model.set(index).name + "?",
                                 "New content: " + model::mask_to_labels(model.selection()),
-                                [this, index] { power().save_selection_to(index); });
+                                [&vm = power(), index] { vm.save_selection_to(index); });
             }
             return true;
         default:
