@@ -39,12 +39,13 @@ void TweaksScreen::build_content(lv_obj_t* content) {
         lv_obj_set_size(row.background, view::kScreenWidth - 8, kRowHeight);
         lv_obj_set_pos(row.background, 2, 1 + i * kRowHeight);
         lv_obj_set_style_radius(row.background, 3, 0);
+        lv_obj_set_style_border_width(row.background, 1, 0); // cursor frame, shown in refresh()
         lv_obj_clear_flag(row.background, LV_OBJ_FLAG_SCROLLABLE);
 
         row.box = lv_obj_create(row.background);
         lv_obj_remove_style_all(row.box);
         lv_obj_set_size(row.box, 12, 12);
-        lv_obj_set_pos(row.box, 4, 3);
+        lv_obj_set_pos(row.box, 3, 2);
         lv_obj_set_style_radius(row.box, 2, 0);
         lv_obj_set_style_border_width(row.box, 1, 0);
         lv_obj_clear_flag(row.box, LV_OBJ_FLAG_SCROLLABLE);
@@ -56,8 +57,8 @@ void TweaksScreen::build_content(lv_obj_t* content) {
         lv_obj_set_style_radius(row.tick, 1, 0);
         lv_obj_set_style_bg_opa(row.tick, LV_OPA_COVER, 0);
 
-        row.name = make_label(row.background, 12, false, 22, 1, 128);
-        row.state = make_label(row.background, 12, false, 152, 1, 156);
+        row.name = make_label(row.background, 12, false, 21, 0, 128);
+        row.state = make_label(row.background, 12, false, 151, 0, 156);
         lv_obj_set_style_text_align(row.state, LV_TEXT_ALIGN_RIGHT, 0);
     }
 
@@ -89,6 +90,8 @@ void TweaksScreen::refresh() {
 
         lv_obj_set_style_bg_color(row.background, palette.button, 0);
         lv_obj_set_style_bg_opa(row.background, is_cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_color(row.background, palette.text, 0);
+        lv_obj_set_style_border_opa(row.background, is_cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_border_color(row.box, available ? palette.text : palette.text_disabled, 0);
         lv_obj_set_style_bg_color(row.tick, palette.primary, 0);
         if (model.selected(index)) {
