@@ -18,6 +18,10 @@ set(_CP0_DEFAULT_SYSROOT "${_CP0_CACHE_DIR}/sdk_bsp-src")
 set(CM0_SDK_ROOT "${_CP0_DEFAULT_SYSROOT}" CACHE PATH "Path to CM0/CardputerZero BSP sysroot")
 set(CM0_SDK_VERSION "v0.0.4" CACHE STRING "CM0/CardputerZero BSP release version")
 set(CM0_SDK_URL "https://github.com/CardputerZero/M5CardputerZero-UserDemo/releases/download/${CM0_SDK_VERSION}/sdk_bsp.tar.gz" CACHE STRING "CM0/CardputerZero BSP archive URL")
+# SHA-256 of sdk_bsp.tar.gz for CM0_SDK_VERSION. The archive is linked into the
+# released package, so a download that does not match is rejected. When you
+# change CM0_SDK_VERSION or CM0_SDK_URL, set this to the new archive's hash.
+set(CM0_SDK_SHA256 "e51b6eb803ed08f450e459efbfe62dd0341440846f3be9d01da861fe6cfdebb0" CACHE STRING "Expected SHA-256 of the CM0/CardputerZero BSP archive")
 set(CM0_ALLOW_FETCH_DEPS ON CACHE BOOL "Allow downloading the CM0/CardputerZero BSP when the sysroot is missing")
 
 # CMAKE_SYSROOT must exist before project() runs, otherwise CMake's compiler ABI
@@ -42,11 +46,28 @@ if(NOT EXISTS "${CM0_SDK_ROOT}")
         SHOW_PROGRESS
         STATUS _CP0_DOWNLOAD_STATUS
         TIMEOUT 300
+        TLS_VERIFY ON
     )
     list(GET _CP0_DOWNLOAD_STATUS 0 _CP0_DOWNLOAD_CODE)
     list(GET _CP0_DOWNLOAD_STATUS 1 _CP0_DOWNLOAD_MESSAGE)
     if(NOT _CP0_DOWNLOAD_CODE EQUAL 0)
+        file(REMOVE "${_CP0_SDK_ARCHIVE}")
         message(FATAL_ERROR "Failed to download CM0 BSP: ${_CP0_DOWNLOAD_MESSAGE}")
+    endif()
+
+    # Checked here and not with EXPECTED_HASH, so that the archive is removed
+    # on a mismatch and is never extracted.
+    file(SHA256 "${_CP0_SDK_ARCHIVE}" _CP0_SDK_ACTUAL_SHA256)
+    string(TOLOWER "${CM0_SDK_SHA256}" _CP0_SDK_EXPECTED_SHA256)
+    if(NOT _CP0_SDK_ACTUAL_SHA256 STREQUAL _CP0_SDK_EXPECTED_SHA256)
+        file(REMOVE "${_CP0_SDK_ARCHIVE}")
+        message(FATAL_ERROR
+            "CM0 BSP archive does not match the pinned hash.\n"
+            "  URL:      ${CM0_SDK_URL}\n"
+            "  expected: ${_CP0_SDK_EXPECTED_SHA256}\n"
+            "  actual:   ${_CP0_SDK_ACTUAL_SHA256}\n"
+            "If you changed the BSP version on purpose, set -DCM0_SDK_SHA256=<hash>."
+        )
     endif()
 
     message(STATUS "Extracting CM0 BSP to ${CM0_SDK_ROOT}")
