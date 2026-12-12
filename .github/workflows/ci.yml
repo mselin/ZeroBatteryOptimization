@@ -112,6 +112,10 @@ jobs:
       - name: Build package
         run: cmake --workflow --preset cp0-cross-package
 
+      # Runs before the upload and the release: a package that fails is not published.
+      - name: Check package
+        run: python3 tools/check-deb.py dist/*.deb
+
       - uses: actions/upload-artifact@v4
         with:
           name: zero-battery-opt-arm64-deb

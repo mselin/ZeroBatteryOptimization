@@ -85,19 +85,23 @@ page. Switch it off when you are not using USB devices.
 
 | Key | Action |
 | --- | --- |
-| `1` `2` `3` `4` | Status, Tweaks, Sets, Measure |
-| `5`–`9` | Apply a set (asks to confirm) |
-| `0` | Restore all (asks to confirm) |
-| `;` `.` or arrows | Up / down |
-| `,` `/` or arrows | Left / right (backlight, governor choice) |
+| `4` `5` `6` `7` | Status, Tweaks, Sets, Measure: the key under each label of the bottom bar |
+| `8` | Help for the page you are on |
+| `1` `2` `3` | Apply Light, Balanced, Max battery (asks to confirm) |
+| `9` `0` | Apply Custom A, Custom B (asks to confirm) |
+| `R` | Restore all (asks to confirm) |
+| `F` `X` | Up / down |
+| `Z` `C` | Left / right (backlight, governor choice) |
 | `Space` | Tick or untick a tweak |
 | `Enter` | Toggle the tweak under the cursor / apply the selected set / start a measurement |
-| `A` `U` `X` | Apply ticked, undo ticked, clear ticks |
+| `A` `U` `N` | Apply ticked, undo ticked, clear ticks (on Measure, `N` clears the results) |
 | `S` | Save ticked tweaks as a custom set |
 | `L` | (Sets page) load a set into the ticks |
 | `T` | Light / dark theme |
-| `H` | Help |
 | `Esc` | Back to Status; hold on Status to quit |
+
+No key needs `fn`. The arrow keys (`fn` + `F` `X` `Z` `C`) and `;` `.` `,` `/`
+work as arrows too.
 
 ## Install
 
@@ -211,6 +215,11 @@ ctest --test-dir build/linux-x86-64 -C Debug --output-on-failure
 
 This runs the model unit tests and the helper tests (the helper is exercised
 against a temporary fake root).
+
+After building the arm64 package, `tools/check-deb.py dist/*.deb` checks the
+package itself: files, modes and ownership, the icon format the launcher
+needs, the boot unit, the install scripts and the sudoers rule. CI runs it
+before a package is uploaded or released.
 
 ### arm64 package
 

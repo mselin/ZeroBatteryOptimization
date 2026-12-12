@@ -128,10 +128,10 @@ void TweaksScreen::refresh() {
         lv_label_set_text(hint_, "Working...");
         lv_obj_set_style_text_color(hint_, palette.warning, 0);
     } else if (ticked > 0) {
-        lv_label_set_text_fmt(hint_, "%d ticked:  A apply   U undo   S save as set   X clear", ticked);
+        lv_label_set_text_fmt(hint_, "%d ticked:  A apply   U undo   S save as set   N clear", ticked);
         lv_obj_set_style_text_color(hint_, palette.primary, 0);
     } else if (cursor == model::item_index("governor")) {
-        lv_label_set_text(hint_, "< > choose governor   SPACE tick   ENTER toggle");
+        lv_label_set_text(hint_, "Z C choose governor   SPACE tick   ENTER toggle");
         lv_obj_set_style_text_color(hint_, palette.text_disabled, 0);
     } else {
         // Keys are in the H help; the line is better spent on what the row does.
@@ -199,7 +199,7 @@ bool TweaksScreen::on_key(uint32_t key) {
         case 'u':
             power().undo(selection_or_cursor());
             return true;
-        case 'x':
+        case 'n':
             model.set_selection(0);
             power().touch();
             return true;

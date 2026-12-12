@@ -119,12 +119,13 @@ int mask_count(ItemMask mask) {
 
 PowerModel::PowerModel()
     : sets_{{
-          {"Light", '5', false, kLightSet},
-          {"Balanced", '6', false, kBalancedSet},
-          {"Max battery", '7', false, kMaxSet},
-          {"Custom A", '8', true, 0},
-          {"Custom B", '9', true, 0},
-      }} {}
+          {"Light", '1', false, kLightSet},
+          {"Balanced", '2', false, kBalancedSet},
+          {"Max battery", '3', false, kMaxSet},
+          {"Custom A", '9', true, 0},
+          {"Custom B", '0', true, 0},
+      }} {
+}
 
 bool PowerModel::parse_status(std::string_view text) {
     std::array<ItemStatus, kItemCount> items{};

@@ -20,7 +20,7 @@ class BaseViewModel;
 
 namespace view::widgets {
 
-// Bottom strip showing the four pages and their number keys.
+// Bottom strip: five labels, each with a tick pointing at its key (4 to 8).
 class TabBar : public BaseWidgets {
 public:
     TabBar(lv_obj_t* parent, viewmodel::BaseViewModel& view_model, app::AssetManager& assets);
@@ -31,7 +31,8 @@ public:
 private:
     viewmodel::BaseViewModel& view_model_;
     app::AssetManager& assets_;
-    std::array<lv_obj_t*, 4> tabs_{};
+    std::array<lv_obj_t*, 5> tabs_{};
+    std::array<lv_obj_t*, 5> ticks_{};
 };
 
 } // namespace view::widgets

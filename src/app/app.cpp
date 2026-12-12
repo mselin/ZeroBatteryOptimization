@@ -144,27 +144,32 @@ view::widgets::ToastTone toast_tone(viewmodel::NoticeTone tone) {
     }
 }
 
-// Maps the Cardputer's unshifted arrow keys and vi keys onto logical keys.
+// Arrows without Fn: F/X/Z/C (up/down/left/right, as in SidPlayZero), the
+// keys the arrows are printed on, and vi's J/K.
 uint32_t normalise_key(uint32_t key) {
     if (key >= 'A' && key <= 'Z') {
         key += 'a' - 'A';
     }
     switch (key) {
-        case ';':
-        case 'k':
-            return LV_KEY_UP;
-        case '.':
-        case 'j':
-            return LV_KEY_DOWN;
-        case ',':
-            return LV_KEY_LEFT;
-        case '/':
-            return LV_KEY_RIGHT;
-        case '\r':
-        case '\n':
-            return LV_KEY_ENTER;
-        default:
-            return key;
+    case 'f':
+    case ';':
+    case 'k':
+        return LV_KEY_UP;
+    case 'x':
+    case '.':
+    case 'j':
+        return LV_KEY_DOWN;
+    case 'z':
+    case ',':
+        return LV_KEY_LEFT;
+    case 'c':
+    case '/':
+        return LV_KEY_RIGHT;
+    case '\r':
+    case '\n':
+        return LV_KEY_ENTER;
+    default:
+        return key;
     }
 }
 
@@ -234,11 +239,12 @@ private:
     }
 
     bool handle_global(uint32_t key) {
-        if (key >= '1' && key <= '4') {
-            view_model_.show_page(static_cast<model::AppPage>(key - '1'));
+        // Keys 4 to 8 sit under the five labels of the bottom bar.
+        if (key >= '4' && key <= '7') {
+            view_model_.show_page(static_cast<model::AppPage>(key - '4'));
             return true;
         }
-        if (key >= '5' && key <= '9') {
+        if (key >= '0' && key <= '9' && key != '8') {
             const int index = power_.model().set_for_key(static_cast<char>(key));
             if (index >= 0) {
                 screen::SetsScreen::request_set(power_, static_cast<std::size_t>(index));
@@ -246,18 +252,19 @@ private:
             return true;
         }
         switch (key) {
-            case '0':
-                screen::SetsScreen::request_restore(power_);
-                return true;
-            case 't':
-                view_model_.toggle_dark_mode();
-                return true;
-            case 'h':
-                toast_->hide();
-                help_popup_->show(view_model_.current_page());
-                return true;
-            default:
-                return false;
+        case 'r':
+            screen::SetsScreen::request_restore(power_);
+            return true;
+        case 't':
+            view_model_.toggle_dark_mode();
+            return true;
+        case '8':
+        case 'h':
+            toast_->hide();
+            help_popup_->show(view_model_.current_page());
+            return true;
+        default:
+            return false;
         }
     }
 
@@ -282,8 +289,8 @@ private:
         }
 
         if (help_popup_->visible()) {
-            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == platform::kKeyHelp ||
-                                  key == LV_KEY_ENTER)) {
+            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == '8' ||
+                                  key == platform::kKeyHelp || key == LV_KEY_ENTER)) {
                 help_popup_->hide();
             }
             return true;

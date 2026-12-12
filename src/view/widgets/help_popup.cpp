@@ -18,26 +18,26 @@ struct HelpText {
     const char* actions;
 };
 
-constexpr const char* kGlobalKeys = "1 2 3 4\n5 - 9\n0\nT\nESC / hold ESC";
+constexpr const char* kGlobalKeys = "4 5 6 7 / 8\n1 2 3 / 9 0\nR\nF X Z C\nT\nESC / hold ESC";
 constexpr const char* kGlobalActions =
-    "Status, Tweaks, Sets, Measure\nApply a set (asks first)\nRestore all (asks first)\n"
-    "Light / dark\nBack / quit";
+    "Pages (see bottom bar) / help\nPreset sets / Custom A, B\nRestore all (asks first)\n"
+    "Up, down, left, right\nLight / dark\nBack / quit";
 
 HelpText help_for(model::AppPage page) {
     switch (page) {
         case model::AppPage::Tweaks:
             return {"Tweaks",
-                    "UP / DOWN\nSPACE\nENTER\nA  /  U\nLEFT / RIGHT\nS\nX",
+                    "F / X\nSPACE\nENTER\nA  /  U\nZ / C\nS\nN",
                     "Move\nTick or untick the row\nToggle this row now\nApply / undo ticked rows\n"
                     "Pick governor (on its row)\nSave ticked rows as a set\nClear ticks"};
         case model::AppPage::Sets:
             return {"Sets",
-                    "UP / DOWN\nENTER\nL\nS\n5 - 9, 0",
+                    "F / X\nENTER\nL\nS\n1 2 3 9 0, R",
                     "Move\nApply the set\nLoad set into the ticks\nSave ticks into a custom slot\n"
                     "Work from every page"};
         case model::AppPage::Measure:
             return {"Measure",
-                    "ENTER\nC",
+                    "ENTER\nN",
                     "Start / stop a 30 s average\nClear results\n\nRun once before and once\n"
                     "after a change to compare."};
         case model::AppPage::Dashboard:
@@ -107,7 +107,7 @@ void HelpPopup::show(model::AppPage page) {
     lv_obj_set_style_text_color(title_, colors.text, 0);
     lv_obj_set_style_text_color(keys_, colors.primary, 0);
     lv_obj_set_style_text_color(actions_, colors.text, 0);
-    lv_label_set_text_fmt(title_, "%s  -  H or ESC closes", text.title);
+    lv_label_set_text_fmt(title_, "%s  -  8 or ESC closes", text.title);
     lv_label_set_text(keys_, text.keys);
     lv_label_set_text(actions_, text.actions);
     lv_obj_move_foreground(core_obj_);
