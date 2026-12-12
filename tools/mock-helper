@@ -14,11 +14,11 @@ import sys
 import time
 
 ITEMS = ("wifi_ps", "bt", "journal", "services", "governor", "leds", "gpu",
-         "ext_5v", "grove_5v", "desktop", "media", "wifi_radio")
+         "ext_5v", "grove_5v", "desktop", "media", "wifi_radio", "eth_sleep")
 DETAIL = {"wifi_ps": "wlan0", "bt": "", "journal": "volatile", "services": "7 units",
           "governor": "schedutil", "leds": "2 LEDs", "gpu": "next boot",
           "ext_5v": "GPIO", "grove_5v": "GPIO", "desktop": "", "media": "udisks2",
-          "wifi_radio": ""}
+          "wifi_radio": "", "eth_sleep": "eth0 asleep"}
 GOVERNORS = ("schedutil", "ondemand", "conservative", "powersave", "performance")
 STATE = os.environ.get("ZBO_MOCK_STATE", "/tmp/zbo-mock-state.json")
 SYSROOT = os.environ.get("ZBO_SYSROOT", "")

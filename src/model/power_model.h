@@ -37,7 +37,7 @@ struct ItemStatus {
     std::string detail;
 };
 
-constexpr std::size_t kItemCount = 12;
+constexpr std::size_t kItemCount = 13;
 using ItemMask = std::uint32_t;
 constexpr ItemMask kAllItems = (1U << kItemCount) - 1U;
 
