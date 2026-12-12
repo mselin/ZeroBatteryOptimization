@@ -41,7 +41,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 
 STATE_DIR = "/var/lib/zero-battery-opt"
 STATE_FILE = STATE_DIR + "/state.json"
@@ -114,11 +114,16 @@ ITEMS = (
     "desktop",
     "media",
     "wifi_radio",
+    "eth_sleep",
 )
 
 # Items that do not survive a reboot on their own and are re-applied by
 # ``zbo-helper boot`` (zero-battery-opt.service).
-BOOT_ITEMS = ("governor", "leds", "ext_5v", "grove_5v")
+BOOT_ITEMS = ("governor", "leds", "ext_5v", "grove_5v", "eth_sleep")
+
+USB_DIR = "/sys/bus/usb/devices"
+# A USB interface ("1-1.1:1.0") as the kernel names it; group 1 is the device.
+USB_IFACE_RE = re.compile(r"^(\d+-\d+(?:\.\d+)*):\d+\.\d+$")
 
 UUID_RE = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 
@@ -188,6 +193,13 @@ class System:
             os.unlink(self.path(p))
         except FileNotFoundError:
             pass
+
+    def link_name(self, p):
+        """Last component of what the symlink ``p`` resolves to, or None."""
+        full = self.path(p)
+        if not os.path.islink(full):
+            return None
+        return os.path.basename(os.path.realpath(full))
 
     def listdir(self, p):
         try:
@@ -777,6 +789,81 @@ class Helper:
                 pass
         self.say("leds: restored")
 
+    # --------------------------------------------------- USB Ethernet ----
+
+    def eth_usb_devices(self):
+        """USB devices behind wired network interfaces, and the hubs above them.
+
+        Returns ({interface: usb device}, [usb devices that have power/control]).
+        """
+        nics = {}
+        for name in self.sys.listdir("/sys/class/net"):
+            base = "/sys/class/net/" + name
+            if not re.match(r"^[A-Za-z0-9_.-]{1,15}$", name) or name.startswith("wl"):
+                continue
+            if self.sys.exists(base + "/wireless") or self.sys.exists(base + "/phy80211"):
+                continue
+            match = USB_IFACE_RE.match(self.sys.link_name(base + "/device") or "")
+            if match:
+                nics[name] = match.group(1)
+        devices = []
+        for dev in nics.values():
+            while True:
+                if dev not in devices and self.sys.exists(self.usb_control(dev)):
+                    devices.append(dev)
+                if "." not in dev:
+                    break
+                dev = dev.rsplit(".", 1)[0]  # the hub this one hangs off
+        return nics, sorted(devices)
+
+    def usb_control(self, dev):
+        return "%s/%s/power/control" % (USB_DIR, dev)
+
+    def eth_sleep_status(self):
+        nics, devices = self.eth_usb_devices()
+        if not devices:
+            return "na", "no USB Ethernet"
+        name = sorted(nics)[0]
+        if any(self.sys.read_line(self.usb_control(d)) != "auto" for d in devices):
+            return "off", name + " always on"
+        state = self.sys.read_line("%s/%s/power/runtime_status" % (USB_DIR, nics[name]))
+        return "on", "%s %s" % (name, "asleep" if state == "suspended" else "in use")
+
+    def eth_sleep_set_auto(self):
+        for dev in self.eth_usb_devices()[1]:
+            try:
+                self.sys.write(self.usb_control(dev), "auto")
+            except OSError:
+                pass
+
+    def eth_sleep_apply(self):
+        devices = self.eth_usb_devices()[1]
+        if not devices:
+            self.say("eth_sleep: not available")
+            return
+        orig = {}
+        for dev in devices:
+            value = self.sys.read_line(self.usb_control(dev))
+            if value in ("on", "auto"):
+                orig[dev] = value
+        self.record("eth_sleep", orig)
+        self.eth_sleep_set_auto()
+        self.say("eth_sleep: USB Ethernet may sleep when idle")
+
+    def eth_sleep_undo(self):
+        orig = self.recorded("eth_sleep")
+        if not isinstance(orig, dict):
+            return
+        for dev, value in orig.items():
+            if not re.match(r"^\d+-\d+(\.\d+)*$", str(dev)) or value not in ("on", "auto"):
+                continue
+            try:
+                if self.sys.exists(self.usb_control(dev)):
+                    self.sys.write(self.usb_control(dev), value)
+            except OSError:
+                pass
+        self.say("eth_sleep: restored")
+
     # ------------------------------------------------------ 5 V rails ----
 
     def rail_status(self, item):
@@ -938,6 +1025,7 @@ class Helper:
             "journal": self.journal_status,
             "governor": self.governor_status,
             "leds": self.led_status,
+            "eth_sleep": self.eth_sleep_status,
             "gpu": self.gpu_status,
         }[item]()
 
@@ -952,6 +1040,7 @@ class Helper:
             "journal": self.journal_apply,
             "governor": self.governor_apply,
             "leds": self.leds_apply,
+            "eth_sleep": self.eth_sleep_apply,
             "gpu": self.gpu_apply,
         }[item]()
 
@@ -970,6 +1059,7 @@ class Helper:
                 "journal": self.journal_undo,
                 "governor": self.governor_undo,
                 "leds": self.leds_undo,
+                "eth_sleep": self.eth_sleep_undo,
                 "gpu": self.gpu_undo,
             }[item]()
         self.forget(item)
@@ -1106,6 +1196,8 @@ class Helper:
                         self.governor_write(target)
                 elif item == "leds":
                     self.leds_set_off()
+                elif item == "eth_sleep":
+                    self.eth_sleep_set_auto()
                 else:
                     self.sys.write(self.led_path(RAIL_LEDS[item]) + "/brightness", "0")
             except (OSError, HelperError):

@@ -150,6 +150,13 @@ class HelperBase(unittest.TestCase):
         put(r, "/sys/class/backlight/backlight/brightness", "200\n")
         put(r, "/sys/class/backlight/backlight/max_brightness", "255\n")
         os.makedirs(r + "/sys/class/net/wlan0")
+        # eth0 is a USB adapter (1-1.1) behind a hub (1-1), as on the Cardputer Zero.
+        os.makedirs(r + "/sys/devices/usb1/1-1/1-1.1/1-1.1:1.0")
+        os.makedirs(r + "/sys/class/net/eth0")
+        os.symlink("../../../devices/usb1/1-1/1-1.1/1-1.1:1.0", r + "/sys/class/net/eth0/device")
+        for dev in ("1-1", "1-1.1"):
+            put(r, "/sys/bus/usb/devices/%s/power/control" % dev, "on\n")
+            put(r, "/sys/bus/usb/devices/%s/power/runtime_status" % dev, "active\n")
         os.makedirs(r + "/run")
         put(r, zbo.BOOT_ID_FILE, "boot-1\n")
         self.fake = FakeSystem(r)
@@ -223,7 +230,7 @@ class HelperTest(HelperBase):
         st = self.status()
         self.assertEqual(set(zbo.ITEMS), {k for k in st if not k.startswith("_")})
         for item in ("wifi_ps", "bt", "journal", "services", "governor", "leds", "gpu",
-                     "ext_5v", "grove_5v", "desktop", "wifi_radio"):
+                     "ext_5v", "grove_5v", "desktop", "wifi_radio", "eth_sleep"):
             self.assertEqual(st[item][0], "off", item)
             self.assertEqual(st[item][1], "0", item)
         self.assertEqual(st["media"][0], "na")
@@ -350,6 +357,37 @@ class HelperTest(HelperBase):
         self.run_helper("sync", "none")
         self.assertEqual(self.state()["items"], {})
         self.assertEqual(self.fake.units["bluetooth.service"], {"enabled": "enabled", "active": True})
+
+    def test_eth_sleep(self):
+        ctl = "/sys/bus/usb/devices/%s/power/control"
+        put(self.root, ctl % "1-1", "auto\n")  # the hub was already allowed to sleep
+        self.assertEqual(self.status()["eth_sleep"], ("off", "0", "eth0 always on"))
+        self.run_helper("apply", "eth_sleep")
+        self.assertEqual(get(self.root, ctl % "1-1.1"), "auto")
+        self.assertEqual(self.state()["items"]["eth_sleep"]["orig"], {"1-1": "auto", "1-1.1": "on"})
+        self.assertEqual(self.status()["eth_sleep"], ("on", "1", "eth0 in use"))
+        put(self.root, "/sys/bus/usb/devices/1-1.1/power/runtime_status", "suspended\n")
+        self.assertEqual(self.status()["eth_sleep"][2], "eth0 asleep")
+        self.run_helper("undo", "eth_sleep")
+        self.assertEqual(get(self.root, ctl % "1-1.1"), "on")
+        self.assertEqual(get(self.root, ctl % "1-1"), "auto")
+
+    def test_eth_sleep_ignores_bad_state_and_other_nics(self):
+        ctl = "/sys/bus/usb/devices/%s/power/control"
+        put(self.root, zbo.STATE_FILE, json.dumps({"version": 1, "keep": self.KEEP, "items": {
+            "eth_sleep": {"orig": {"../../../etc/x": "on", "1-1": "rm -rf", "1-1.1": "on"}, "at": 1}}}))
+        put(self.root, ctl % "1-1.1", "auto\n")
+        put(self.root, ctl % "1-1", "auto\n")
+        self.run_helper("undo", "eth_sleep")
+        self.assertEqual(get(self.root, ctl % "1-1.1"), "on")
+        self.assertEqual(get(self.root, ctl % "1-1"), "auto")
+        self.assertFalse(os.path.exists(self.root + "/etc/x"))
+        # Without a USB network adapter there is nothing to do.
+        os.unlink(self.root + "/sys/class/net/eth0/device")
+        self.assertEqual(self.status()["eth_sleep"][0], "na")
+        self.run_helper("apply", "eth_sleep")
+        self.assertNotIn("eth_sleep", self.state()["items"])
+        self.assertEqual(get(self.root, ctl % "1-1.1"), "on")
 
     def test_restore_everything(self):
         self.run_helper("apply", ",".join(zbo.ITEMS))

@@ -27,6 +27,7 @@ constexpr std::array<ItemInfo, kItemCount> kItems = {{
     {"desktop", "Desktop off", "Disable the lightdm display manager", true},
     {"media", "Automount off", "Stop the udisks2 storage daemon", false},
     {"wifi_radio", "Wi-Fi radio off", "Turn Wi-Fi off completely (drops SSH!)", true},
+    {"eth_sleep", "Ethernet sleep", "Let the USB Ethernet chip sleep when unused", false},
 }};
 
 constexpr ItemMask bit(std::string_view id) {
@@ -40,7 +41,7 @@ constexpr ItemMask bit(std::string_view id) {
 
 constexpr ItemMask kLightSet = bit("wifi_ps") | bit("governor") | bit("leds");
 constexpr ItemMask kBalancedSet =
-    kLightSet | bit("bt") | bit("journal") | bit("services") | bit("media");
+    kLightSet | bit("bt") | bit("journal") | bit("services") | bit("media") | bit("eth_sleep");
 constexpr ItemMask kMaxSet = kAllItems & ~bit("wifi_radio");
 
 std::vector<std::string_view> split(std::string_view text, char separator) {

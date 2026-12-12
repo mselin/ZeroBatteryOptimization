@@ -50,6 +50,7 @@ apply or undo them together, or toggle one directly.
 | Desktop off | Disables the display manager | Asks first |
 | Automount off | Stops `udisks2` | |
 | Wi-Fi radio off | Turns Wi-Fi off completely | Asks first; drops SSH |
+| Ethernet sleep | Lets the USB Ethernet chip (and its hub) suspend when unused | It wakes up when a cable is plugged in |
 
 State column: `ON` = applied by this app, `on` = already in that state before
 the app touched it (left alone by undo/restore), `off`, or `n/a` when the
@@ -60,7 +61,7 @@ device does not have the feature.
 | Key | Set | Contents |
 | --- | --- | --- |
 | `1` | Light | Wi-Fi power save, CPU governor, LEDs off |
-| `2` | Balanced | Light + Bluetooth off, journal in RAM, background services, automount off |
+| `2` | Balanced | Light + Bluetooth off, journal in RAM, background services, automount off, Ethernet sleep |
 | `3` | Max battery | Everything except Wi-Fi radio off |
 | `9` | Custom A | Yours: tick tweaks, press `S` |
 | `0` | Custom B | Yours |
@@ -199,7 +200,7 @@ through one small helper:
   you confirm it on the Sets page; the verb takes `on` or `off` and can only
   touch that one unit, without starting or stopping anything. When enabled,
   the unit, once keeping is switched on, re-applies the tweaks that do not
-  survive a reboot on their own (governor, LEDs, 5 V rails, backlight). It never reboots the device.
+  survive a reboot on their own (governor, LEDs, 5 V rails, Ethernet sleep, backlight). It never reboots the device.
 
 Bear in mind that anyone who can run commands as a `sudo`-group user can use
 the helper to switch these specific things on and off, including Wi-Fi.

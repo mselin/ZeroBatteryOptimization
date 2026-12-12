@@ -75,7 +75,7 @@ void test_masks() {
     CHECK(model::mask_to_csv(0) == "none");
     CHECK(model::mask_to_csv(model::csv_to_mask("bt,wifi_ps")) == "wifi_ps,bt");
     CHECK(model::csv_to_mask("bt;rm -rf /,../x") == 0);
-    CHECK(model::mask_count(model::kAllItems) == 12);
+    CHECK(model::mask_count(model::kAllItems) == 13);
     CHECK(model::mask_to_labels(model::csv_to_mask("bt,leds")) == "Bluetooth off, Board LEDs off");
 }
 
