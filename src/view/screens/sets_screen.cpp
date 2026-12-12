@@ -97,9 +97,10 @@ void SetsScreen::build_content(lv_obj_t* content) {
         lv_obj_set_size(row.background, kListWidth, kRowHeight);
         lv_obj_set_pos(row.background, 2, 1 + i * kRowHeight);
         lv_obj_set_style_radius(row.background, 3, 0);
+        lv_obj_set_style_border_width(row.background, 1, 0); // cursor frame, shown in refresh()
         lv_obj_clear_flag(row.background, LV_OBJ_FLAG_SCROLLABLE);
-        row.key = make_label(row.background, 12, true, 5, 0, 14);
-        row.name = make_label(row.background, 12, false, 22, 0, kListWidth - 24);
+        row.key = make_label(row.background, 12, true, 4, -1, 14);
+        row.name = make_label(row.background, 12, false, 21, -1, kListWidth - 24);
     }
 
     detail_title_ = make_label(content, 12, true, kListWidth + 10, 2, view::kScreenWidth - kListWidth - 16);
@@ -123,6 +124,8 @@ void SetsScreen::refresh() {
         auto& row = rows_[static_cast<std::size_t>(i)];
         lv_obj_set_style_bg_color(row.background, palette.button, 0);
         lv_obj_set_style_bg_opa(row.background, i == cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_color(row.background, palette.text, 0);
+        lv_obj_set_style_border_opa(row.background, i == cursor ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         lv_obj_set_style_text_color(row.key, palette.primary, 0);
         if (i == kRestoreRow) {
             lv_label_set_text(row.key, "R");
