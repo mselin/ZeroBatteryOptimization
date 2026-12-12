@@ -255,6 +255,9 @@ private:
         case 'r':
             screen::SetsScreen::request_restore(power_);
             return true;
+        case 'b':
+            screen::SetsScreen::request_autostart(power_);
+            return true;
         case 't':
             view_model_.toggle_dark_mode();
             return true;

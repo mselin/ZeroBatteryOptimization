@@ -63,7 +63,7 @@ public:
     void undo(model::ItemMask mask);
     void apply_set(std::size_t index);
     void restore_all();
-    // Re-apply the runtime tweaks at boot (off unless the user asks for it).
+    // Keep tweaks after a restart (off unless the user asks for it).
     void set_autostart(bool enable);
     void set_governor(const std::string& name);
     void adjust_backlight(int delta_percent);

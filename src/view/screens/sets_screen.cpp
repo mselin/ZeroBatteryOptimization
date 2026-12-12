@@ -17,8 +17,8 @@ constexpr int kBootRow = kRestoreRow + 1;
 
 // One line for the confirmation dialogs, so nobody is surprised after a reboot.
 const char* boot_note(const model::PowerModel& model) {
-    return model.autostart() == model::Autostart::On ? "\nAt boot: re-applied (B on Sets)"
-                                                     : "\nAt boot: not re-applied (B on Sets)";
+    return model.autostart() == model::Autostart::On ? "\nKept after restart (B changes this)."
+                                                     : "\nLasts until restart (B changes this).";
 }
 
 } // namespace
@@ -62,7 +62,7 @@ void SetsScreen::request_restore(viewmodel::PowerViewModel& power) {
     std::string body = managed ? "Undo: " + model::mask_to_labels(managed)
                                : std::string("No tweaks are applied; this only resets the backlight.");
     if (power.model().autostart() == model::Autostart::On) {
-        body += "\nAlso switches re-apply at boot off.";
+        body += "\nAlso stops keeping tweaks after restart.";
     }
     power.confirm(true, "Restore all original settings?", body, [&power] { power.restore_all(); });
 }
@@ -75,9 +75,9 @@ void SetsScreen::request_autostart(viewmodel::PowerViewModel& power) {
         return;
     case model::Autostart::Off:
         power.confirm(true,
-                      "Re-apply tweaks at every boot?",
-                      "Governor, LED, 5 V rail and backlight tweaks you applied here "
-                      "will come back after a reboot.\nSwitch off: B again, or R (restore).",
+                      "Keep tweaks after restart?",
+                      "Applied tweaks are saved and run again at every boot. "
+                      "A bad tweak then survives a reboot.\nSwitch off: B again, or R (restore).",
                       [&power] { power.set_autostart(true); });
         return;
     case model::Autostart::Unavailable:
@@ -134,7 +134,7 @@ void SetsScreen::refresh() {
             const auto autostart = model.autostart();
             lv_label_set_text(row.key, "B");
             lv_label_set_text(row.name,
-                              autostart == model::Autostart::On    ? "At boot: re-apply"
+                              autostart == model::Autostart::On    ? "At boot: keep"
                               : autostart == model::Autostart::Off ? "At boot: nothing"
                                                                    : "At boot: n/a");
             lv_obj_set_style_text_color(row.name,
@@ -175,15 +175,15 @@ void SetsScreen::refresh() {
         switch (model.autostart()) {
         case model::Autostart::On:
             lv_label_set_text(detail_,
-                              "Governor, LED, 5 V rail and backlight tweaks are "
-                              "re-applied at boot.");
-            lv_label_set_text(hint_, "ENTER or B  stop re-applying at boot");
+                              "Tweaks are saved permanently and re-applied at "
+                              "every boot.");
+            lv_label_set_text(hint_, "ENTER or B  stop keeping (ends at restart)");
             break;
         case model::Autostart::Off:
             lv_label_set_text(detail_,
-                              "Nothing runs at boot (default). Governor, LED, "
-                              "5 V rail and backlight tweaks last until reboot.");
-            lv_label_set_text(hint_, "ENTER or B  re-apply at boot (asks first)");
+                              "Nothing runs at boot (default). Every tweak "
+                              "ends at the next restart.");
+            lv_label_set_text(hint_, "ENTER or B  keep after restart (asks first)");
             break;
         case model::Autostart::Unavailable:
         default:

@@ -97,11 +97,13 @@ void DashboardScreen::refresh() {
         lv_label_set_text(tweaks_, "Reading tweak status...");
     } else {
         const int active = model.active_set();
-        lv_label_set_text_fmt(tweaks_, "Tweaks on: %d of %d (%d by this app)%s%s",
+        lv_label_set_text_fmt(tweaks_,
+                              "Tweaks %d/%d (%d by app, %s)%s%s",
                               model::mask_count(model.on_mask()),
                               static_cast<int>(model::kItemCount),
                               model::mask_count(model.managed_mask()),
-                              active >= 0 ? "  Set: " : "",
+                              model.autostart() == model::Autostart::On ? "kept at boot" : "until restart",
+                              active >= 0 ? "  " : "",
                               active >= 0 ? model.set(static_cast<std::size_t>(active)).name : "");
     }
 
@@ -110,7 +112,7 @@ void DashboardScreen::refresh() {
                               static_cast<int>(power().usb_irq_rate()));
         lv_obj_set_style_text_color(hint_, palette.warning, 0);
     } else {
-        lv_label_set_text(hint_, "Z C backlight   1 2 3 sets   R restore   T theme");
+        lv_label_set_text(hint_, "Z C backlight   1 2 3 sets   R restore   B keep at boot");
         lv_obj_set_style_text_color(hint_, palette.text_disabled, 0);
     }
 

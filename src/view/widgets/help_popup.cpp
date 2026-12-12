@@ -18,9 +18,10 @@ struct HelpText {
     const char* actions;
 };
 
-constexpr const char* kGlobalKeys = "4 5 6 7 / 8\n1 2 3 / 9 0\nR\nF X Z C\nT\nESC / hold ESC";
+constexpr const char* kGlobalKeys = "4 5 6 7 / 8\n1 2 3 / 9 0\nR\nB\nF X Z C\nT\nESC / hold ESC";
 constexpr const char* kGlobalActions =
     "Pages (see bottom bar) / help\nPreset sets / Custom A, B\nRestore all (asks first)\n"
+    "Keep after restart: on / off\n"
     "Up, down, left, right\nLight / dark\nBack / quit";
 
 HelpText help_for(model::AppPage page) {
@@ -32,9 +33,9 @@ HelpText help_for(model::AppPage page) {
                     "Pick governor (on its row)\nSave ticked rows as a set\nClear ticks"};
         case model::AppPage::Sets:
             return {"Sets",
-                    "F / X\nENTER\nL\nS\nB\n1 2 3 9 0, R",
+                    "F / X\nENTER\nL\nS\n1 2 3 9 0, R, B",
                     "Move\nApply the set\nLoad set into the ticks\nSave ticks into a custom slot\n"
-                    "Re-apply at boot on / off\nWork from every page"};
+                    "Work from every page"};
         case model::AppPage::Measure:
             return {"Measure",
                     "ENTER\nN",
