@@ -444,10 +444,17 @@ class HelperTest(HelperBase):
         self.assertEqual(self.run_helper("apply", "bt")[0], 0)
         mode = os.stat(self.root + zbo.LOCK_FILE).st_mode & 0o777
         self.assertEqual(mode, 0o600)
+        directory = os.path.dirname(self.root + zbo.LOCK_FILE)
+        self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700)
+
+    def test_lock_has_a_directory_of_its_own(self):
+        # The boot unit is given write access to this directory only.
+        self.assertEqual(os.path.dirname(zbo.LOCK_FILE), "/run/zero-battery-opt")
 
     def test_lock_file_is_not_followed_through_a_symlink(self):
         target = os.path.join(self.root, "victim")
         put(self.root, "/victim", "keep")
+        os.makedirs(os.path.dirname(self.root + zbo.LOCK_FILE), exist_ok=True)
         os.symlink(target, self.root + zbo.LOCK_FILE)
         code, _, err = self.run_helper("apply", "bt")
         self.assertEqual(code, 1)
@@ -459,6 +466,7 @@ class HelperTest(HelperBase):
 
         old = zbo.LOCK_WAIT_S
         zbo.LOCK_WAIT_S = 0.3
+        os.makedirs(os.path.dirname(self.root + zbo.LOCK_FILE), exist_ok=True)
         try:
             with open(self.root + zbo.LOCK_FILE, "w") as other:
                 fcntl.flock(other, fcntl.LOCK_EX)
