@@ -162,6 +162,12 @@ void TweaksScreen::apply_mask(model::ItemMask mask) {
         power().notify("Not available on this device", viewmodel::NoticeTone::Warning);
         return;
     }
+    // Wait while a change to one of these rows is not on screen yet, so nothing
+    // is decided (or asked about) from a state that is about to change.
+    if (power().changing(mask)) {
+        power().notify_busy();
+        return;
+    }
     const auto risky = mask & disruptive_mask() & ~power().model().on_mask();
     // Kept tweaks come back at every boot, so that always asks first.
     const bool kept = power().model().autostart() == model::Autostart::On;
@@ -179,6 +185,10 @@ void TweaksScreen::apply_mask(model::ItemMask mask) {
 void TweaksScreen::toggle_now(std::size_t index) {
     const auto& status = power().model().item(index);
     const model::ItemMask mask = 1U << index;
+    if (power().changing(mask)) {
+        power().notify_busy();
+        return;
+    }
     if (status.state == model::ItemState::On && status.managed) {
         power().undo(mask);
     } else if (status.state == model::ItemState::On) {

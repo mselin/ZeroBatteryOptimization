@@ -10,6 +10,7 @@
 #pragma once
 
 #include "helper_client.h"
+#include "pending_changes.h"
 #include "power_model.h"
 #include "subjects.h"
 #include "sys_stats.h"
@@ -58,6 +59,17 @@ public:
     bool busy() const { return helper_.busy(); }
     bool helper_ok() const { return helper_ok_; }
 
+    // True while a change to any of these rows (or to "keep after restart")
+    // has been sent and its outcome is not on screen yet. Requests that
+    // overlap one are dropped with a short notice instead of being queued.
+    bool changing(model::ItemMask mask) const {
+        return changes_.blocks({mask, false, false});
+    }
+    bool changing_autostart() const {
+        return changes_.blocks({0, true, false});
+    }
+    void notify_busy();
+
     void refresh_status();
     void apply(model::ItemMask mask);
     void undo(model::ItemMask mask);
@@ -88,14 +100,23 @@ private:
     static void poll_timer_cb(lv_timer_t* timer);
     void take_sample();
     void poll_helper();
-    void mutate(std::vector<std::string> args, std::string description);
+    void mutate(std::vector<std::string> args,
+                std::string description,
+                const model::ChangeScope& scope,
+                bool backlight_step = false);
 
     model::PowerModel model_;
     model::CurrentAverager averager_;
     platform::HelperClient helper_;
     platform::PowerSample sample_;
     std::array<float, kHistorySize> history_{};
-    std::deque<std::string> pending_descriptions_;
+    struct PendingRun {
+        std::string description;
+        bool backlight_step;
+    };
+    std::deque<PendingRun> pending_runs_;
+    model::ChangeTracker changes_;
+    model::BacklightRequest backlight_;
     std::string sets_path_;
     NotifyFn notify_;
     ConfirmFn confirm_;

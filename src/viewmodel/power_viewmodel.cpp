@@ -94,29 +94,50 @@ void PowerViewModel::refresh_status() {
     lv_timer_resume(poll_timer_);
 }
 
-void PowerViewModel::mutate(std::vector<std::string> args, std::string description) {
-    pending_descriptions_.push_back(std::move(description));
+void PowerViewModel::mutate(std::vector<std::string> args,
+                            std::string description,
+                            const model::ChangeScope& scope,
+                            bool backlight_step) {
+    pending_runs_.push_back({std::move(description), backlight_step});
+    changes_.begin(scope);
     helper_.submit(kTagMutation, std::move(args), true);
     lv_timer_resume(poll_timer_);
     touch();
 }
 
+void PowerViewModel::notify_busy() {
+    notify("Still working on the last change", NoticeTone::Info);
+}
+
 void PowerViewModel::apply(model::ItemMask mask) {
     mask &= model_.available_mask();
-    if (mask) {
-        mutate({"apply", model::mask_to_csv(mask)},
-               "Applied " + std::to_string(model::mask_count(mask)) + " tweak(s)");
+    if (!mask) {
+        return;
     }
+    mask &= ~changes_.blocked_items();
+    if (!mask) {
+        notify_busy();
+        return;
+    }
+    mutate({"apply", model::mask_to_csv(mask)},
+           "Applied " + std::to_string(model::mask_count(mask)) + " tweak(s)",
+           {mask, false, false});
 }
 
 void PowerViewModel::undo(model::ItemMask mask) {
     mask &= model_.managed_mask();
-    if (mask) {
-        mutate({"undo", model::mask_to_csv(mask)},
-               "Undid " + std::to_string(model::mask_count(mask)) + " tweak(s)");
-    } else {
+    if (!mask) {
         notify("Nothing to undo there", NoticeTone::Info);
+        return;
     }
+    mask &= ~changes_.blocked_items();
+    if (!mask) {
+        notify_busy();
+        return;
+    }
+    mutate({"undo", model::mask_to_csv(mask)},
+           "Undid " + std::to_string(model::mask_count(mask)) + " tweak(s)",
+           {mask, false, false});
 }
 
 void PowerViewModel::apply_set(std::size_t index) {
@@ -128,25 +149,49 @@ void PowerViewModel::apply_set(std::size_t index) {
         notify(std::string(set.name) + " is empty: tick tweaks, then S", NoticeTone::Warning);
         return;
     }
+    // A set decides every row, so it waits for any row still changing.
+    if (changing(model::kAllItems)) {
+        notify_busy();
+        return;
+    }
     // sync = undo what this app changed but the set does not list, then apply
     // the set, so switching sets never leaves stale tweaks behind.
     mutate({"sync", model::mask_to_csv(set.items & model_.available_mask())},
-           std::string("Set: ") + set.name);
+           std::string("Set: ") + set.name,
+           {model::kAllItems, false, false});
 }
 
 void PowerViewModel::restore_all() {
-    mutate({"restore"}, "Restored original settings");
+    if (changing(model::kAllItems) || changing_autostart()) {
+        notify_busy();
+        return;
+    }
+    // Restore also puts the backlight back, so no target outlives it.
+    backlight_.cancel();
+    mutate({"restore"}, "Restored original settings", {model::kAllItems, true, true});
 }
 
 void PowerViewModel::set_autostart(bool enable) {
+    if (changing_autostart()) {
+        notify_busy();
+        return;
+    }
     mutate({"autostart", enable ? "on" : "off"},
-           enable ? "Tweaks are kept after restart" : "Tweaks now end at restart");
+           enable ? "Tweaks are kept after restart" : "Tweaks now end at restart",
+           {0, true, false});
 }
 
 void PowerViewModel::set_governor(const std::string& name) {
-    if (!name.empty()) {
-        mutate({"set", "governor", name}, "Governor: " + name);
+    if (name.empty()) {
+        return;
     }
+    const int index = model::item_index("governor");
+    const model::ItemMask mask = index >= 0 ? model::ItemMask{1} << index : 0;
+    if (changing(mask)) {
+        notify_busy();
+        return;
+    }
+    mutate({"set", "governor", name}, "Governor: " + name, {mask, false, false});
 }
 
 void PowerViewModel::adjust_backlight(int delta_percent) {
@@ -155,12 +200,23 @@ void PowerViewModel::adjust_backlight(int delta_percent) {
         notify("No backlight control found", NoticeTone::Warning);
         return;
     }
+    if (changes_.blocks({0, false, true})) { // a restore is resetting it
+        notify_busy();
+        return;
+    }
     const int next = std::clamp(current + delta_percent, kBacklightMin, 100);
     if (next == current) {
         return;
     }
-    model_.set_backlight_percent(next); // optimistic; status confirms it
-    mutate({"set", "backlight", std::to_string(next)}, "");
+    // Shown at once. Steps taken while the helper is still setting an earlier
+    // one only move the target; one more run then sets the latest value.
+    model_.set_backlight_percent(next);
+    if (backlight_.request(next)) {
+        mutate({"set", "backlight", std::to_string(next)}, "", {}, true);
+    }
+    else {
+        touch();
+    }
 }
 
 bool PowerViewModel::save_selection_to(std::size_t set_index) {
@@ -229,13 +285,29 @@ void PowerViewModel::poll_helper() {
                 notify("Helper not available: is the package installed?", NoticeTone::Error);
             }
             helper_ok_ = ok;
+            // Results come back in the order the helper ran them, so this
+            // status was read after every change that has finished so far.
+            changes_.status_read();
+            backlight_.status_read();
+            if (const auto target = backlight_.target()) {
+                model_.set_backlight_percent(*target); // a newer step is still on its way
+            }
             continue;
         }
 
-        std::string description;
-        if (!pending_descriptions_.empty()) {
-            description = std::move(pending_descriptions_.front());
-            pending_descriptions_.pop_front();
+        PendingRun run{};
+        if (!pending_runs_.empty()) {
+            run = std::move(pending_runs_.front());
+            pending_runs_.pop_front();
+        }
+        changes_.finish();
+        const std::string& description = run.description;
+        if (run.backlight_step) {
+            if (const auto next = backlight_.finish(result.exit_code == 0)) {
+                // Keys were pressed during the run: go straight to the latest value.
+                mutate({"set", "backlight", std::to_string(*next)}, "", {}, true);
+                continue;
+            }
         }
         if (result.exit_code == 0) {
             if (!description.empty()) {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host-side checks for the plain C++ model (no LVGL needed).
 
+#include "pending_changes.h"
 #include "power_model.h"
 
 #include <cstdio>
@@ -127,7 +128,97 @@ void test_averager() {
 
 } // namespace
 
+void test_change_tracker() {
+    model::ChangeTracker t;
+    const model::ItemMask wifi = 1U << 0;
+    const model::ItemMask bt = 1U << 1;
+    CHECK(!t.blocks({model::kAllItems, true, true}));
+
+    t.begin({wifi, false, false});
+    CHECK(t.blocks({wifi, false, false}));
+    CHECK(t.blocks({wifi | bt, false, false}));
+    CHECK(!t.blocks({bt, false, false}));
+    CHECK(!t.blocks({0, true, false}));
+    CHECK(t.blocked_items() == wifi);
+
+    // A status that was already queued says nothing about a run still going.
+    t.status_read();
+    CHECK(t.blocks({wifi, false, false}));
+
+    // Finished, but the screen still shows the old state.
+    t.finish();
+    CHECK(t.blocks({wifi, false, false}));
+    t.status_read();
+    CHECK(!t.blocks({wifi, false, false}));
+
+    // Runs finish in the order they were begun.
+    t.begin({wifi, false, false});
+    t.begin({0, true, false});
+    t.finish();
+    t.status_read();
+    CHECK(!t.blocks({wifi, false, false}));
+    CHECK(t.blocks({0, true, false}));
+    t.finish();
+    t.status_read();
+    CHECK(!t.blocks({model::kAllItems, true, true}));
+
+    // Restore covers everything; a backlight step covers nothing.
+    t.begin({});
+    CHECK(!t.blocks({model::kAllItems, true, true}));
+    t.begin({model::kAllItems, true, true});
+    CHECK(t.blocks({bt, false, false}));
+    CHECK(t.blocks({0, false, true}));
+    t.finish();
+    t.finish();
+    t.finish(); // one too many is harmless
+    t.status_read();
+    CHECK(!t.blocks({model::kAllItems, true, true}));
+}
+
+void test_backlight_request() {
+    model::BacklightRequest b;
+    CHECK(!b.target());
+
+    // Five quick steps: one run now, one more with the last value.
+    CHECK(b.request(50));
+    CHECK(!b.request(40));
+    CHECK(!b.request(30));
+    CHECK(!b.request(20));
+    CHECK(!b.request(10));
+    CHECK(b.target() == 10);
+    b.status_read(); // an older status must not clear the target
+    CHECK(b.target() == 10);
+    CHECK(b.finish(true) == 10);
+    CHECK(!b.finish(true));
+    CHECK(b.target() == 10);
+    b.status_read();
+    CHECK(!b.target());
+
+    // Back to the value that is already being set: no second run.
+    CHECK(b.request(60));
+    CHECK(!b.request(70));
+    CHECK(!b.request(60));
+    CHECK(!b.finish(true));
+    b.status_read();
+
+    // A failed run drops the target, so the status shows the real value.
+    CHECK(b.request(80));
+    CHECK(!b.request(90));
+    CHECK(!b.finish(false));
+    CHECK(!b.target());
+
+    // Restore during a run: no follow-up.
+    CHECK(b.request(30));
+    CHECK(!b.request(20));
+    b.cancel();
+    CHECK(!b.finish(true));
+    CHECK(!b.target());
+    CHECK(b.request(40)); // and the next step starts a run again
+}
+
 int main() {
+    test_change_tracker();
+    test_backlight_request();
     test_parse();
     test_masks();
     test_sets();
