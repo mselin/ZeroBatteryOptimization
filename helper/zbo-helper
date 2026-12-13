@@ -45,7 +45,9 @@ VERSION = "0.1.7"
 
 STATE_DIR = "/var/lib/zero-battery-opt"
 STATE_FILE = STATE_DIR + "/state.json"
-LOCK_FILE = "/run/zero-battery-opt.lock"
+# In a directory of its own so that the boot unit can be given write access to
+# just that directory (RuntimeDirectory=) and not to all of /run.
+LOCK_FILE = "/run/zero-battery-opt/lock"
 CONFIG_TXT = "/boot/firmware/config.txt"
 JOURNAL_DROPIN = "/etc/systemd/journald.conf.d/zz-zero-battery-opt.conf"
 JOURNAL_RUNTIME_DROPIN = "/run/systemd/journald.conf.d/zz-zero-battery-opt.conf"
@@ -1278,7 +1280,7 @@ def main(argv, helper=None):
 
         os.umask(0o022)
         lock_path = helper.sys.path(LOCK_FILE)
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+        os.makedirs(os.path.dirname(lock_path), mode=0o700, exist_ok=True)
         # Root-only and never through a symlink: a lock other users could open
         # would let them hold it and stall every helper run.
         lock_fd = os.open(

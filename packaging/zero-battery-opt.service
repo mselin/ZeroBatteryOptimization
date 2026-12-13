@@ -12,8 +12,59 @@ After=NetworkManager.service
 Type=oneshot
 ExecStart=/usr/libexec/zero-battery-opt/zbo-helper boot
 TimeoutStartSec=30
+
+# Sandbox. "zbo-helper boot" only reads and rewrites its state file, takes its
+# lock, and writes a few attributes under /sys (governor, LEDs, 5 V rails, USB
+# power control, backlight). It starts no other program and needs no network.
+#
+# Not set on purpose, because they would break it:
+#   ProtectKernelTunables  makes /sys read-only
+#   PrivateNetwork         hides the network interfaces under /sys/class/net
+#   ProcSubset=pid         hides /proc/sys/kernel/random/boot_id
+
+# Files: everything is read-only except the state directory, the lock
+# directory under /run, and /sys.
+ProtectSystem=strict
+StateDirectory=zero-battery-opt
+RuntimeDirectory=zero-battery-opt
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ReadOnlyPaths=/proc
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+UMask=0077
+
+# Privileges: root, but with no capabilities. The files it writes are owned
+# by root, so plain owner access is enough.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+
+# Kernel
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+KeyringMode=private
+RemoveIPC=yes
+
+# Network: none
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+
+# System calls
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target
