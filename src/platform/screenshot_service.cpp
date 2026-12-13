@@ -20,6 +20,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <pwd.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -28,6 +29,9 @@
 namespace platform::screenshot {
 namespace {
 
+// Returns an empty path when the user has no home directory. There is no
+// fallback to a shared directory such as /tmp, where another user could plant a
+// link for the screenshot to be written through.
 std::filesystem::path screenshot_directory() {
     if (const char* home = std::getenv("HOME"); home && home[0] != '\0') {
         return std::filesystem::path(home) / "Pictures" / "Screenshots";
@@ -37,7 +41,24 @@ std::filesystem::path screenshot_directory() {
         return std::filesystem::path(user->pw_dir) / "Pictures" / "Screenshots";
     }
 #endif
-    return std::filesystem::path("/tmp") / "Screenshots";
+    return {};
+}
+
+// Creates a new file and never writes through an existing file or link.
+FILE* create_new_file(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    return std::fopen(path.string().c_str(), "wbx");
+#else
+    const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (descriptor < 0) {
+        return nullptr;
+    }
+    FILE* file = ::fdopen(descriptor, "wb");
+    if (!file) {
+        ::close(descriptor);
+    }
+    return file;
+#endif
 }
 
 std::string timestamp_filename() {
@@ -68,19 +89,24 @@ std::string timestamp_filename() {
     return buffer;
 }
 
+// `created` tells the caller whether this call created the file at `path`, so
+// that a failed run only removes its own file.
 bool write_png(const std::filesystem::path& path,
                const lv_draw_buf_t* snapshot,
-               std::string& error) {
+               std::string& error,
+               bool& created) {
+    created = false;
     if (!snapshot || !snapshot->data || snapshot->header.cf != LV_COLOR_FORMAT_ARGB8888) {
         error = "Invalid LVGL snapshot";
         return false;
     }
 
-    FILE* file = std::fopen(path.string().c_str(), "wb");
+    FILE* file = create_new_file(path);
     if (!file) {
-        error = "Unable to open PNG file";
+        error = "Unable to create PNG file";
         return false;
     }
+    created = true;
 
     png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     png_infop info = png ? png_create_info_struct(png) : nullptr;
@@ -146,6 +172,10 @@ CaptureResult capture_active_screen() {
     }
 
     const auto directory = screenshot_directory();
+    if (directory.empty()) {
+        result.error = "No home directory";
+        return result;
+    }
     std::error_code filesystem_error;
     std::filesystem::create_directories(directory, filesystem_error);
     if (filesystem_error) {
@@ -160,10 +190,16 @@ CaptureResult capture_active_screen() {
         return result;
     }
 
-    result.success = write_png(path, snapshot, result.error);
+    bool created = false;
+    result.success = write_png(path, snapshot, result.error, created);
     lv_draw_buf_destroy(snapshot);
     if (result.success) {
         result.path = path.string();
+    }
+    else if (created) {
+        // Do not leave a partly written file behind.
+        std::error_code remove_error;
+        std::filesystem::remove(path, remove_error);
     }
     return result;
 }
