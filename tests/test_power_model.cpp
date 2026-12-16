@@ -124,6 +124,27 @@ void test_averager() {
     CHECK(a.has_previous() && a.previous() == 200 && a.latest() == 150);
     a.clear();
     CHECK(!a.has_latest() && !a.running());
+
+    // Missing readings: a few are tolerated, a run of them ends the run and
+    // leaves the stored results alone.
+    a.start(1);
+    CHECK(a.add(120));
+    CHECK(!a.miss()); // not running: nothing to give up
+    a.start(3);
+    CHECK(!a.add(100));
+    CHECK(!a.miss());
+    CHECK(!a.miss());
+    CHECK(!a.add(100)); // a reading in between starts the count again
+    CHECK(!a.miss());
+    CHECK(!a.miss());
+    CHECK(a.miss());
+    CHECK(!a.running());
+    CHECK(a.has_latest() && a.latest() == 120);
+    a.start(2); // and the next run starts clean
+    CHECK(!a.miss());
+    CHECK(!a.add(10));
+    CHECK(a.add(30));
+    CHECK(a.latest() == 20 && a.previous() == 120);
 }
 
 void test_counter_rate() {

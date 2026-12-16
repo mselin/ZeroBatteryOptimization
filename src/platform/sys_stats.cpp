@@ -67,7 +67,8 @@ void read_battery(const std::string& root, PowerSample& sample) {
         }
         std::string status;
         if (read_line(dir / "status", status)) {
-            sample.charging = status == "Charging" || status == "Full";
+            sample.charging = status == "Charging";
+            sample.external_power = sample.charging || status == "Full" || status == "Not charging";
         }
         if (read_number(dir / "voltage_now", value) && value > 0) {
             sample.has_voltage = true;
@@ -80,7 +81,7 @@ void read_battery(const std::string& root, PowerSample& sample) {
             sample.has_current = true;
             sample.current_ma = std::fabs(value) / 1e3 / sample.voltage_v;
         }
-        if (sample.has_current && sample.current_ma > 1.0 && !sample.charging) {
+        if (sample.has_current && sample.current_ma > 1.0 && !sample.external_power) {
             if (read_number(dir / "charge_now", value) && value > 0) {
                 sample.runtime_hours = (value / 1e3) / sample.current_ma;
             } else if (read_number(dir / "energy_now", value) && value > 0 && sample.has_voltage) {

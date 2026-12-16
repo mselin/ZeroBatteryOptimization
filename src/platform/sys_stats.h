@@ -15,9 +15,12 @@ namespace platform {
 struct PowerSample {
     bool battery_present{false};
     bool charging{false};
+    // Charging, full, or plugged in with charging held off ("Not charging").
+    // The battery current then says nothing about what the device draws.
+    bool external_power{false};
     int percent{-1};
     bool has_current{false};
-    double current_ma{0.0}; // magnitude; `charging` gives the direction
+    double current_ma{0.0}; // magnitude; into the battery while `charging`
     bool has_voltage{false};
     double voltage_v{0.0};
     double runtime_hours{-1.0}; // estimate while discharging, -1 if unknown

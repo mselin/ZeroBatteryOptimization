@@ -54,9 +54,10 @@ void MeasureScreen::refresh() {
         lv_label_set_text(status_, "No battery current reading on this device");
         lv_bar_set_value(bar_, 0, LV_ANIM_OFF);
     } else {
-        lv_label_set_text_fmt(status_, "Idle. Now %d mA%s",
+        lv_label_set_text_fmt(status_,
+                              "Idle. Now %d mA%s",
                               static_cast<int>(std::lround(sample.current_ma)),
-                              sample.charging ? " (charging: unplug USB for a fair test)" : "");
+                              sample.external_power ? " (unplug USB to measure)" : "");
         lv_bar_set_value(bar_, averager.has_latest() ? averager.samples_wanted() : 0, LV_ANIM_OFF);
     }
 
@@ -94,6 +95,11 @@ bool MeasureScreen::on_key(uint32_t key) {
             power().toggle_measurement();
             return true;
         case 'n':
+            // Not during a run: the hint then offers only ENTER, and a slip
+            // would throw away both stored results.
+            if (power().averager().running()) {
+                return true;
+            }
             power().averager().clear();
             power().touch();
             return true;

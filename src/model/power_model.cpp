@@ -317,12 +317,14 @@ void CurrentAverager::start(int samples_wanted) {
     wanted_ = samples_wanted;
     taken_ = 0;
     sum_ = 0.0;
+    missed_ = 0;
 }
 
 void CurrentAverager::cancel() {
     running_ = false;
     taken_ = 0;
     sum_ = 0.0;
+    missed_ = 0;
 }
 
 void CurrentAverager::clear() {
@@ -331,11 +333,20 @@ void CurrentAverager::clear() {
     has_previous_ = false;
 }
 
+bool CurrentAverager::miss() {
+    if (!running_ || ++missed_ < kMaxMissed) {
+        return false;
+    }
+    cancel();
+    return true;
+}
+
 bool CurrentAverager::add(double milliamps) {
     if (!running_) {
         return false;
     }
     sum_ += milliamps;
+    missed_ = 0;
     if (++taken_ < wanted_) {
         return false;
     }

@@ -268,7 +268,12 @@ bool SetsScreen::on_key(uint32_t key) {
         case 's':
             if (!on_set || !model.set(index).custom) {
                 power().notify("Only Custom A / B can be overwritten", viewmodel::NoticeTone::Warning);
-            } else {
+            }
+            else if (model.selection() == 0) {
+                // Before the question, not after "Overwrite?" was answered.
+                power().notify("Mark tweaks on the Tweaks page first", viewmodel::NoticeTone::Warning);
+            }
+            else {
                 power().confirm(model.set(index).items != 0,
                                 std::string("Overwrite ") + model.set(index).name + "?",
                                 "New content: " + model::mask_to_labels(model.selection()),

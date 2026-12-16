@@ -55,15 +55,21 @@ void DashboardScreen::refresh() {
 
     if (sample.has_current) {
         lv_label_set_text_fmt(current_, "%d mA", static_cast<int>(std::lround(sample.current_ma)));
-        lv_obj_set_style_text_color(current_, sample.charging ? palette.success : palette.text, 0);
+        lv_obj_set_style_text_color(current_, sample.external_power ? palette.success : palette.text, 0);
     } else {
         lv_label_set_text(current_, "-- mA");
     }
 
     if (sample.battery_present) {
         const int centivolts = static_cast<int>(std::lround(sample.voltage_v * 100.0));
-        lv_label_set_text_fmt(battery_, "%d%%  %d.%02d V  %s", sample.percent, centivolts / 100,
-                              centivolts % 100, sample.charging ? "charging" : "on battery");
+        lv_label_set_text_fmt(battery_,
+                              "%d%%  %d.%02d V  %s",
+                              sample.percent,
+                              centivolts / 100,
+                              centivolts % 100,
+                              sample.charging         ? "charging"
+                              : sample.external_power ? "plugged in"
+                                                      : "on battery");
     } else {
         lv_label_set_text(battery_, "No battery gauge found");
     }
@@ -72,7 +78,7 @@ void DashboardScreen::refresh() {
         const int minutes = static_cast<int>(std::lround(sample.runtime_hours * 60.0));
         lv_label_set_text_fmt(runtime_, "Est. runtime %dh %02dm", minutes / 60, minutes % 60);
     } else {
-        lv_label_set_text(runtime_, sample.charging ? "Est. runtime: charging" : "Est. runtime --");
+        lv_label_set_text(runtime_, sample.external_power ? "Est. runtime: on USB" : "Est. runtime --");
     }
 
     const int decidegrees = static_cast<int>(std::lround(sample.temperature_c * 10.0));

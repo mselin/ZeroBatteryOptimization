@@ -154,6 +154,10 @@ public:
     void clear();
     // Returns true when this sample completed the run.
     bool add(double milliamps);
+    // A second went by without a reading. Returns true when that was one too
+    // many in a row and the run was given up, so it cannot hang for ever.
+    bool miss();
+    static constexpr int kMaxMissed = 3;
 
     bool running() const { return running_; }
     int samples_wanted() const { return wanted_; }
@@ -168,6 +172,7 @@ private:
     int wanted_{0};
     int taken_{0};
     double sum_{0.0};
+    int missed_{0};
     bool has_latest_{false};
     bool has_previous_{false};
     double latest_{0.0};

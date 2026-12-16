@@ -93,11 +93,11 @@ page. Switch it off when you are not using USB devices.
 | `1` `2` `3` | Apply Light, Balanced, Max battery (asks to confirm) |
 | `9` `0` | Apply Custom A, Custom B (asks to confirm) |
 | `R` | Restore all (asks to confirm) |
-| `F` `X` | Up / down |
+| `F` `X` (or `K` `J`) | Up / down |
 | `Z` `C` | Left / right (backlight, governor choice) |
 | `Space` | Mark or unmark a tweak (`+`) |
 | `Enter` | Toggle the tweak under the cursor / apply the selected set / start a measurement |
-| `A` `U` `N` | Apply marked, undo marked, clear marks (on Measure, `N` clears the results) |
+| `A` `U` `N` | Apply marked, undo marked, clear marks (on Measure, `N` clears the results, but not during a run) |
 | `S` | Save marked tweaks as a custom set |
 | `L` | (Sets page) load a set into the marks |
 | `B` | Keep tweaks after restart on / off (asks before switching on) |
