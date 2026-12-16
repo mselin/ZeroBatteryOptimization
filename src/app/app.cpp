@@ -238,6 +238,20 @@ private:
         }
     }
 
+    // Any other key ends an ESC hold. Without this, ESC held + another key
+    // left the "Hold ESC to exit" toast up and the exit armed, because the
+    // input layer tracks one held key and ESC's own release no longer counts.
+    void cancel_escape() {
+        if (!escape_down_) {
+            return;
+        }
+        if (exit_armed_) {
+            toast_->hide();
+        }
+        escape_down_ = false;
+        exit_armed_ = false;
+    }
+
     bool handle_global(uint32_t key) {
         // Keys 4 to 7 sit under the five labels of the bottom bar.
         if (key >= '4' && key <= '7') {
@@ -274,6 +288,10 @@ private:
     // Always returns true: this app has no focusable widgets to navigate.
     bool handle_key(uint32_t raw_key, bool long_pressed) {
         const uint32_t key = normalise_key(raw_key);
+
+        if (key != LV_KEY_ESC) {
+            cancel_escape();
+        }
 
         if (key == platform::kKeyPrintScreen) {
             if (!long_pressed) {

@@ -127,6 +127,10 @@ void ensure_long_press_timer() {
 void route_key_state(uint32_t key, bool pressed) {
     const bool new_hold = pressed && (!last_key_pressed || pressed_key != key);
     if (new_hold) {
+        // Only one held key is tracked. A key pressed while another is down
+        // takes over, and the earlier key's physical release is then ignored
+        // below, so tell the listener now: every press it saw gets one release.
+        const uint32_t superseded = pressed_key != key ? pressed_key : 0;
         pressed_key = key;
         press_started_at = lv_tick_get();
         long_press_sent = false;
@@ -134,6 +138,10 @@ void route_key_state(uint32_t key, bool pressed) {
         ensure_long_press_timer();
         if (!pressed_key_consumed) {
             dispatch_nav_key(key);
+        }
+        // After the new press, so the listener can tell "let go" from "cut short".
+        if (superseded && key_release_listener) {
+            key_release_listener(superseded, describe_key(superseded), key_release_listener_user_data);
         }
     }
     else if (!pressed && last_key_pressed && pressed_key == key) {

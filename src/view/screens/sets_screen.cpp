@@ -31,6 +31,10 @@ SetsScreen::SetsScreen(viewmodel::BaseViewModel& view_model,
 }
 
 void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index) {
+    if (power.changing(model::kAllItems)) {
+        power.notify_busy();
+        return;
+    }
     auto& model = power.model();
     const auto& set = model.set(index);
     if (!model.status_valid()) {
@@ -58,6 +62,10 @@ void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index
 }
 
 void SetsScreen::request_restore(viewmodel::PowerViewModel& power) {
+    if (power.changing(model::kAllItems) || power.changing_autostart()) {
+        power.notify_busy();
+        return;
+    }
     const model::ItemMask managed = power.model().managed_mask();
     std::string body = managed ? "Undo: " + model::mask_to_labels(managed)
                                : std::string("No tweaks are applied; this only resets the backlight.");
@@ -68,6 +76,10 @@ void SetsScreen::request_restore(viewmodel::PowerViewModel& power) {
 }
 
 void SetsScreen::request_autostart(viewmodel::PowerViewModel& power) {
+    if (power.changing_autostart()) {
+        power.notify_busy();
+        return;
+    }
     switch (power.model().autostart()) {
     case model::Autostart::On:
         // Back to the default needs no question.
