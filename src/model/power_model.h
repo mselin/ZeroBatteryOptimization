@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace model {
@@ -72,7 +73,13 @@ public:
     bool status_valid() const { return status_valid_; }
     const std::string& helper_version() const { return helper_version_; }
     const ItemStatus& item(std::size_t index) const { return items_[index]; }
+    // The governor the "CPU governor" row applies. It is the helper's stored
+    // choice, not what the kernel runs now: the two differ while the row is off.
     const std::string& governor_target() const { return governor_target_; }
+    // Shown at once when the user picks another; the next status confirms it.
+    void set_governor_target(std::string name) {
+        governor_target_ = std::move(name);
+    }
     const std::vector<std::string>& governors() const { return governors_; }
     // Next governor in the available list, starting from `current`.
     std::string cycle_governor(std::string_view current, int direction) const;
@@ -111,6 +118,31 @@ private:
     Autostart autostart_{Autostart::Unavailable};
     ItemMask selection_{0};
     bool status_valid_{false};
+};
+
+// Events per second from a cumulative counter that is read now and then.
+// The rate is 0 whenever it cannot be worked out: the counter is missing
+// (negative), has just appeared, or went backwards (the driver was reloaded).
+// A rate from before any of those says nothing about now.
+class CounterRate {
+public:
+    double update(long long count, std::uint32_t elapsed_ms) {
+        if (count >= 0 && last_ >= 0 && count >= last_ && elapsed_ms > 0) {
+            rate_ = static_cast<double>(count - last_) * 1000.0 / elapsed_ms;
+        }
+        else if (count < 0 || last_ < 0 || count < last_) {
+            rate_ = 0.0;
+        }
+        last_ = count;
+        return rate_;
+    }
+    double rate() const {
+        return rate_;
+    }
+
+private:
+    long long last_{-1};
+    double rate_{0.0};
 };
 
 // Averages battery current over a fixed window and keeps the previous result,

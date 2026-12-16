@@ -31,7 +31,9 @@ def load():
     except (OSError, ValueError):
         # "desktop" starts out already off, "grove_5v" is missing on this fake unit.
         # Like the real package, nothing is re-applied at boot until asked for.
-        return {"managed": [], "governor": "performance", "backlight": 80, "autostart": False}
+        # "governor" is what runs, "target" what the governor row applies.
+        return {"managed": [], "governor": "performance", "target": "schedutil",
+                "backlight": 80, "autostart": False}
 
 
 def save(state):
@@ -65,9 +67,13 @@ def status(state):
             print("item|grove_5v|na|0|no such rail")
         elif item == "desktop" and not managed:
             print("item|desktop|on|0|not installed")
+        elif item == "governor":
+            target = state.get("target", "schedutil")
+            print("item|governor|%s|%d|%s" % ("on" if state["governor"] == target else "off",
+                                              managed, state["governor"]))
         else:
             print("item|%s|%s|%d|%s" % (item, "on" if managed else "off", managed, DETAIL[item]))
-    print("governors|schedutil|" + ",".join(GOVERNORS))
+    print("governors|%s|%s" % (state.get("target", "schedutil"), ",".join(GOVERNORS)))
     print("backlight|%d" % state["backlight"])
     print("autostart|%s" % ("on" if state.get("autostart") else "off"))
 
@@ -80,7 +86,7 @@ def apply(state, items):
             state["managed"].append(item)
             if item == "governor":
                 state["previous_governor"] = state["governor"]
-                state["governor"] = "schedutil"
+                state["governor"] = state.get("target", "schedutil")
             print("%s: applied" % item)
 
 
@@ -117,8 +123,11 @@ def main(args):
         state["autostart"] = args[1] == "on"
         print("autostart: %s" % args[1])
     elif len(args) == 3 and args[:2] == ["set", "governor"] and args[2] in GOVERNORS:
-        state["governor"] = args[2]
-        print("governor: %s" % args[2])
+        # Like the real helper: stored always, written only while applied.
+        state["target"] = args[2]
+        if "governor" in state["managed"]:
+            state["governor"] = args[2]
+        print("governor preference: %s" % args[2])
     elif len(args) == 3 and args[:2] == ["set", "backlight"] and args[2].isdigit():
         state["backlight"] = max(5, min(100, int(args[2])))
         print("backlight: %d%%" % state["backlight"])

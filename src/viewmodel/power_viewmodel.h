@@ -54,8 +54,12 @@ public:
     const platform::PowerSample& sample() const { return sample_; }
     // Oldest first; negative entries mean "no reading".
     const std::array<float, kHistorySize>& history() const { return history_; }
-    double usb_irq_rate() const { return usb_irq_rate_; }
-    bool hub_warning() const { return usb_irq_rate_ > kHubIrqThreshold; }
+    double usb_irq_rate() const {
+        return usb_irq_rate_.rate();
+    }
+    bool hub_warning() const {
+        return usb_irq_rate() > kHubIrqThreshold;
+    }
     bool busy() const { return helper_.busy(); }
     bool helper_ok() const { return helper_ok_; }
 
@@ -77,7 +81,11 @@ public:
     void restore_all();
     // Keep tweaks after a restart (off unless the user asks for it).
     void set_autostart(bool enable);
+    // Picks the governor the "CPU governor" row uses. It takes effect at once
+    // only while that row is applied; otherwise it is stored for the next apply.
     void set_governor(const std::string& name);
+    // Left/right on the governor row: the next choice after the current one.
+    void cycle_governor(int direction);
     void adjust_backlight(int delta_percent);
     bool save_selection_to(std::size_t set_index);
 
@@ -123,9 +131,8 @@ private:
     reactive::IntSubject revision_;
     lv_timer_t* sample_timer_{nullptr};
     lv_timer_t* poll_timer_{nullptr};
-    long long last_usb_interrupts_{-1};
     uint32_t last_usb_tick_{0};
-    double usb_irq_rate_{0.0};
+    model::CounterRate usb_irq_rate_;
     bool helper_ok_{true};
     bool status_queued_{false};
 };

@@ -117,6 +117,13 @@ void TweaksScreen::refresh() {
             color = status.managed ? palette.success : palette.info;
         } else {
             text = "off  " + status.detail;
+            // While the governor row is off, Z/C change what applying it would
+            // select, not what runs now (that is on the Status page). Show the
+            // choice; the empty box already says "off" and both do not fit.
+            if (static_cast<int>(index) == model::item_index("governor") &&
+                !model.governor_target().empty()) {
+                text = "choice: " + model.governor_target();
+            }
         }
         lv_label_set_text(row.state, text.c_str());
         lv_obj_set_style_text_color(row.state, color, 0);
@@ -237,13 +244,7 @@ bool TweaksScreen::on_key(uint32_t key) {
         case LV_KEY_LEFT:
         case LV_KEY_RIGHT:
             if (static_cast<int>(cursor) == model::item_index("governor")) {
-                const auto next = model.cycle_governor(power().sample().governor,
-                                                       key == LV_KEY_LEFT ? -1 : 1);
-                if (next.empty()) {
-                    power().notify("No governor choice available", viewmodel::NoticeTone::Warning);
-                } else {
-                    power().set_governor(next);
-                }
+                power().cycle_governor(key == LV_KEY_LEFT ? -1 : 1);
                 return true;
             }
             return false;
