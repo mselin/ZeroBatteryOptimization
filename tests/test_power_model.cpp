@@ -126,6 +126,45 @@ void test_averager() {
     CHECK(!a.has_latest() && !a.running());
 }
 
+void test_counter_rate() {
+    model::CounterRate r;
+    CHECK(r.update(1000, 1000) == 0.0); // first reading: nothing to compare with
+    CHECK(r.update(9000, 1000) == 8000.0);
+    CHECK(r.update(13000, 500) == 8000.0);
+    CHECK(r.update(13000, 0) == 8000.0); // no time passed: keep the last rate
+    CHECK(r.update(13040, 1000) == 40.0);
+
+    // The counter vanished (driver unbound): no stale rate, no hub reminder.
+    CHECK(r.update(21040, 1000) == 8000.0);
+    CHECK(r.update(-1, 1000) == 0.0);
+    CHECK(r.rate() == 0.0);
+    CHECK(r.update(-1, 1000) == 0.0);
+    // Back again: the first reading only sets the starting point.
+    CHECK(r.update(500, 1000) == 0.0);
+    CHECK(r.update(8500, 1000) == 8000.0);
+
+    // Went backwards (driver reloaded, counter restarted).
+    CHECK(r.update(100, 1000) == 0.0);
+    CHECK(r.update(140, 1000) == 40.0);
+}
+
+void test_governor_choice() {
+    model::PowerModel m;
+    CHECK(m.parse_status(kStatus));
+    // The cycle follows the stored choice even though the running governor
+    // (what the old code started from) stays the same.
+    std::string choice = m.governor_target();
+    CHECK(choice == "schedutil");
+    choice = m.cycle_governor(choice, 1);
+    m.set_governor_target(choice);
+    CHECK(m.governor_target() == "performance");
+    choice = m.cycle_governor(m.governor_target(), 1);
+    m.set_governor_target(choice);
+    CHECK(m.governor_target() == "ondemand");
+    CHECK(m.parse_status(kStatus)); // the helper's answer wins
+    CHECK(m.governor_target() == "schedutil");
+}
+
 } // namespace
 
 void test_change_tracker() {
@@ -223,6 +262,8 @@ int main() {
     test_masks();
     test_sets();
     test_averager();
+    test_counter_rate();
+    test_governor_choice();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return EXIT_FAILURE;

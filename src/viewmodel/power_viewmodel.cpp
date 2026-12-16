@@ -191,7 +191,26 @@ void PowerViewModel::set_governor(const std::string& name) {
         notify_busy();
         return;
     }
-    mutate({"set", "governor", name}, "Governor: " + name, {mask, false, false});
+    // The helper writes the governor only while this app has the row applied.
+    // Otherwise it stores the choice, and the toast must not claim more.
+    const bool applied = index >= 0 && model_.item(static_cast<std::size_t>(index)).managed;
+    model_.set_governor_target(name);
+    mutate({"set", "governor", name},
+           applied ? "Governor: " + name : "Governor choice: " + name,
+           {mask, false, false});
+}
+
+void PowerViewModel::cycle_governor(int direction) {
+    // From the stored choice, not from what the kernel runs: while the row is
+    // off the running governor never changes, so the cycle could not advance.
+    const std::string& from = model_.governor_target().empty() ? sample_.governor : model_.governor_target();
+    const std::string next = model_.cycle_governor(from, direction);
+    if (next.empty()) {
+        notify("No governor choice available", NoticeTone::Warning);
+    }
+    else {
+        set_governor(next);
+    }
 }
 
 void PowerViewModel::adjust_backlight(int delta_percent) {
@@ -257,14 +276,7 @@ void PowerViewModel::take_sample() {
     history_.back() = sample_.has_current ? static_cast<float>(sample_.current_ma) : -1.0F;
 
     const uint32_t now = lv_tick_get();
-    if (sample_.usb_interrupts >= 0 && last_usb_interrupts_ >= 0) {
-        const uint32_t elapsed = lv_tick_diff(now, last_usb_tick_);
-        if (elapsed > 0 && sample_.usb_interrupts >= last_usb_interrupts_) {
-            usb_irq_rate_ = static_cast<double>(sample_.usb_interrupts - last_usb_interrupts_) *
-                            1000.0 / elapsed;
-        }
-    }
-    last_usb_interrupts_ = sample_.usb_interrupts;
+    usb_irq_rate_.update(sample_.usb_interrupts, lv_tick_diff(now, last_usb_tick_));
     last_usb_tick_ = now;
 
     if (averager_.running() && sample_.has_current && averager_.add(sample_.current_ma)) {
