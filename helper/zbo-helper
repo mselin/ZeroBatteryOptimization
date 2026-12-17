@@ -41,7 +41,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.10"
+VERSION = "0.1.11"
 
 STATE_DIR = "/var/lib/zero-battery-opt"
 STATE_FILE = STATE_DIR + "/state.json"

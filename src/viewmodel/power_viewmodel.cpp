@@ -146,7 +146,7 @@ void PowerViewModel::apply_set(std::size_t index) {
     }
     const auto& set = model_.set(index);
     if (set.items == 0) {
-        notify(std::string(set.name) + " is empty: tick tweaks, then S", NoticeTone::Warning);
+        notify(std::string(set.name) + " is empty: mark tweaks, then S on Sets", NoticeTone::Warning);
         return;
     }
     // A set decides every row, so it waits for any row still changing.
@@ -243,7 +243,7 @@ bool PowerViewModel::save_selection_to(std::size_t set_index) {
         return false;
     }
     if (model_.selection() == 0) {
-        notify("Tick tweaks on the Tweaks page first", NoticeTone::Warning);
+        notify("Mark tweaks on the Tweaks page first", NoticeTone::Warning);
         return false;
     }
     model_.set_custom(set_index, model_.selection());
@@ -263,7 +263,12 @@ void PowerViewModel::toggle_measurement() {
         averager_.cancel();
     } else if (!sample_.has_current) {
         notify("No battery current reading", NoticeTone::Warning);
-    } else {
+    }
+    else if (sample_.external_power) {
+        // The gauge then shows charge current, not what the device draws.
+        notify("On USB power: unplug to measure", NoticeTone::Warning);
+    }
+    else {
         averager_.start(kMeasureSeconds);
     }
     touch();
@@ -279,8 +284,19 @@ void PowerViewModel::take_sample() {
     usb_irq_rate_.update(sample_.usb_interrupts, lv_tick_diff(now, last_usb_tick_));
     last_usb_tick_ = now;
 
-    if (averager_.running() && sample_.has_current && averager_.add(sample_.current_ma)) {
-        notify("Measurement done", NoticeTone::Success);
+    if (averager_.running()) {
+        if (sample_.external_power) {
+            averager_.cancel();
+            notify("Measurement stopped: USB power plugged in", NoticeTone::Warning);
+        }
+        else if (!sample_.has_current) {
+            if (averager_.miss()) {
+                notify("Measurement stopped: no current reading", NoticeTone::Warning);
+            }
+        }
+        else if (averager_.add(sample_.current_ma)) {
+            notify("Measurement done", NoticeTone::Success);
+        }
     }
     touch();
 }

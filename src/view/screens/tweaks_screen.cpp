@@ -164,6 +164,11 @@ model::ItemMask TweaksScreen::selection_or_cursor() {
 }
 
 void TweaksScreen::apply_mask(model::ItemMask mask) {
+    if (!power().model().status_valid()) {
+        // Nothing counts as available until the helper has answered once.
+        power().notify("Helper status not available yet", viewmodel::NoticeTone::Warning);
+        return;
+    }
     mask &= power().model().available_mask();
     if (!mask) {
         power().notify("Not available on this device", viewmodel::NoticeTone::Warning);

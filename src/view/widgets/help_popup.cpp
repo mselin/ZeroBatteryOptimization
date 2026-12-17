@@ -37,10 +37,11 @@ HelpText help_for(model::AppPage page) {
                     "Move\nApply the set\nLoad set into the marks\nSave marks into a custom slot\n"
                     "Work from every page"};
         case model::AppPage::Measure:
-            return {"Measure",
-                    "ENTER\nN",
-                    "Start / stop a 30 s average\nClear results\n\nRun once before and once\n"
-                    "after a change to compare."};
+            return {
+                "Measure",
+                "ENTER\nN",
+                "Start / stop a 30 s average\nClear results (not during a run)\n\nRun once before and once\n"
+                "after a change to compare."};
         case model::AppPage::Dashboard:
         default:
             return {"Keys", kGlobalKeys, kGlobalActions};
