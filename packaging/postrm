@@ -1,8 +1,18 @@
 #!/bin/sh
 set -e
 
+STATE_DIR=/var/lib/zero-battery-opt
+
 if [ "$1" = purge ]; then
-    rm -rf /var/lib/zero-battery-opt
+    if [ -e "$STATE_DIR/restore-failed" ]; then
+        # The restore at removal did not finish, so this directory is the only
+        # record of the original settings (state.json, config.txt.orig).
+        echo "zero-battery-opt: some settings were not restored at removal." >&2
+        echo "zero-battery-opt: keeping $STATE_DIR with the original values;" >&2
+        echo "zero-battery-opt: delete it by hand once they are put back." >&2
+    else
+        rm -rf "$STATE_DIR"
+    fi
 fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true

@@ -6,8 +6,12 @@
 
 #include "application_config.h"
 
+#include "atomic_file.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -163,16 +167,15 @@ bool save_application_config(const std::string& path,
         updated.push_back(dark_mode_line);
     }
 
-    std::ofstream output(path, std::ios::trunc);
-    if (!output) {
-        error = "could not open file for writing";
-        return false;
-    }
+    std::string text;
     for (const auto& updated_line : updated) {
-        output << updated_line << '\n';
+        text += updated_line;
+        text += '\n';
     }
-    if (!output) {
-        error = "failed while writing file";
+    // Not truncated in place: a power cut mid-write would lose the settings.
+    input.close();
+    if (!model::write_file_atomic(path, text)) {
+        error = std::string("could not write file: ") + std::strerror(errno);
         return false;
     }
 

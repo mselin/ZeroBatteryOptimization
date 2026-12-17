@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host-side checks for the plain C++ model (no LVGL needed).
 
+#include "atomic_file.h"
 #include "pending_changes.h"
 #include "power_model.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
 #include <string>
 
 namespace {
@@ -276,7 +280,42 @@ void test_backlight_request() {
     CHECK(b.request(40)); // and the next step starts a run again
 }
 
+static std::string slurp(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    std::ostringstream text;
+    text << file.rdbuf();
+    return text.str();
+}
+
+static void test_atomic_write() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("zbo-atomic-" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path file = dir / "app.conf";
+
+    CHECK(model::write_file_atomic(file.string(), "one\n"));
+    CHECK(slurp(file) == "one\n");
+    CHECK(::chmod(file.c_str(), 0600) == 0);
+    CHECK(model::write_file_atomic(file.string(), "two\nlines\n"));
+    CHECK(slurp(file) == "two\nlines\n");
+    struct stat info{};
+    CHECK(::stat(file.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600); // mode kept
+    CHECK(!fs::exists(dir / "app.conf.tmp"));
+
+    // A write that cannot happen leaves the old content and no temporary file.
+    fs::create_directory(dir / "app.conf.tmp"); // in the way of the temporary file
+    CHECK(!model::write_file_atomic(file.string(), "three\n"));
+    CHECK(slurp(file) == "two\nlines\n");
+    fs::remove_all(dir / "app.conf.tmp");
+    CHECK(!model::write_file_atomic((dir / "missing" / "x.conf").string(), "x"));
+    CHECK(!fs::exists(dir / "missing"));
+
+    fs::remove_all(dir);
+}
+
 int main() {
+    test_atomic_write();
     test_change_tracker();
     test_backlight_request();
     test_parse();

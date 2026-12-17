@@ -119,7 +119,8 @@ sudo apt install ./ZeroBatteryOpt_*_arm64.deb
 
 The app appears in the launcher as **Battery Opt**. To remove it and undo
 every tweak it applied: `sudo apt remove zerobatteryopt` (`purge` also
-deletes its saved state).
+deletes its saved state, unless the restore at removal failed: then
+`/var/lib/zero-battery-opt` is kept, because it holds the original values).
 
 Installing changes nothing about power or boot: no tweak is applied and no
 service is enabled until you ask for it.

@@ -1,10 +1,20 @@
 #!/bin/sh
 set -e
 
+STATE_DIR=/var/lib/zero-battery-opt
+# Tells postrm that the saved original values are still needed.
+MARKER=$STATE_DIR/restore-failed
+
 if [ "$1" = remove ]; then
     # Put every tweak back before the tool that can undo them disappears.
-    /usr/libexec/zero-battery-opt/zbo-helper restore || \
+    if /usr/libexec/zero-battery-opt/zbo-helper restore; then
+        rm -f "$MARKER"
+    else
         echo "zero-battery-opt: could not restore all settings" >&2
+        if [ -d "$STATE_DIR" ]; then
+            : > "$MARKER" || true
+        fi
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl disable zero-battery-opt.service >/dev/null 2>&1 || true
     fi
