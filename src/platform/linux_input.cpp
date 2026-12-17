@@ -248,6 +248,10 @@ lv_indev_t* try_create_keypad(const char* path) {
         return nullptr;
     }
 
+    // Deliberately no EVIOCGRAB. The launcher keeps reading this device while
+    // an app runs, for its "hold ESC to close a stuck app" watchdog, and
+    // pauses its own key handling meanwhile. A grab here would switch that
+    // safety net off and gain nothing: the launcher does not act on our keys.
     const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) {
         LV_LOG_WARN("failed to open input device %s: %s", path, strerror(errno));
