@@ -276,6 +276,12 @@ main loop sleeps between LVGL timer runs instead of calling `lv_delay_ms`,
 which has no delay callback under the framebuffer driver and would keep one
 core busy, a poor trait for a battery app.
 
+The app does not grab the keyboard (`EVIOCGRAB`). The launcher shares the
+device with the app it started and keeps watching it, so that holding `ESC`
+can close an app that has stopped responding; a grab would disable that.
+The root helper is started with stdin, stdout and stderr only: every other
+open file descriptor of the app is closed before the helper is executed.
+
 ## Credits
 
 - The choice of tweaks follows

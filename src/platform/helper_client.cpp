@@ -13,6 +13,8 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -123,6 +125,21 @@ void HelperClient::worker_loop() {
     }
 }
 
+// Called in the child between fork() and execve(): the helper, which may run
+// as root, gets stdin, stdout and stderr and nothing else. Descriptors that
+// LVGL, SDL or a library opened without O_CLOEXEC (framebuffer, input
+// devices, sockets) stay with the app. Only raw system calls are made here.
+static void close_inherited_descriptors(int limit) {
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0) {
+        return;
+    }
+#endif
+    for (int descriptor = 3; descriptor < limit; ++descriptor) {
+        close(descriptor);
+    }
+}
+
 HelperResult HelperClient::run(const Request& request) {
     // Collect helpers that outlived an earlier timeout.
     abandoned_.erase(std::remove_if(abandoned_.begin(),
@@ -148,6 +165,14 @@ HelperResult HelperClient::run(const Request& request) {
     auto argv = to_argv(command);
     auto envp = to_argv(environment);
 
+    // Upper bound for the fallback in close_inherited_descriptors(), read here
+    // because getrlimit() is not on the async-signal-safe list.
+    int descriptor_limit = 1024;
+    rlimit limit{};
+    if (getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
+        descriptor_limit = static_cast<int>(std::min<rlim_t>(limit.rlim_cur, 65536));
+    }
+
     int pipe_fds[2];
     if (pipe2(pipe_fds, O_CLOEXEC) != 0) {
         result.output = std::string("pipe: ") + std::strerror(errno);
@@ -168,6 +193,7 @@ HelperResult HelperClient::run(const Request& request) {
         }
         dup2(pipe_fds[1], STDOUT_FILENO);
         dup2(pipe_fds[1], STDERR_FILENO);
+        close_inherited_descriptors(descriptor_limit);
         execve(argv[0], argv.data(), envp.data());
         _exit(127);
     }
