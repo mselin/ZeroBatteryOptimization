@@ -533,6 +533,24 @@ class HelperTest(HelperBase):
         self.assertEqual(self.run_helper("apply", "gpu")[0], 0)
         self.assertEqual(os.stat(self.root + zbo.CONFIG_TXT).st_mode & 0o777, 0o644)
 
+    def test_gpu_is_not_recorded_when_the_rewrite_fails(self):
+        put(self.root, zbo.CONFIG_TXT, "gpu_mem=128\n")
+        real = self.fake.write_atomic
+
+        def failing(path, data, mode=0o644):
+            if path == zbo.CONFIG_TXT:
+                raise OSError(30, "Read-only file system")
+            return real(path, data, mode=mode)
+
+        self.fake.write_atomic = failing
+        try:
+            self.assertNotEqual(self.run_helper("apply", "gpu")[0], 0)
+        finally:
+            self.fake.write_atomic = real
+        self.assertEqual(get(self.root, zbo.CONFIG_TXT), "gpu_mem=128")
+        self.assertNotIn("gpu", self.state()["items"])
+        self.assertEqual(self.status()["gpu"][:2], ("off", "0"))
+
     def test_uuid_pattern_is_strict(self):
         self.assertTrue(zbo.UUID_RE.match(WIFI_UUID))
         self.assertFalse(zbo.UUID_RE.match("-" * 36))

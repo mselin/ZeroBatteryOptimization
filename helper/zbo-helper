@@ -41,7 +41,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.11"
+VERSION = "0.1.12"
 
 STATE_DIR = "/var/lib/zero-battery-opt"
 STATE_FILE = STATE_DIR + "/state.json"
@@ -936,7 +936,7 @@ class Helper:
                 done = True
         if not done:
             raise HelperError("no gpu_mem line in config.txt")
-        self.sys.write_atomic(CONFIG_TXT, "\n".join(lines), mode=self.sys.mode(CONFIG_TXT, 0o755))
+        self.sys.write_atomic(CONFIG_TXT, "\n".join(lines), mode=self.sys.mode(CONFIG_TXT, 0o644))
 
     def gpu_apply(self):
         value = self.gpu_value()
