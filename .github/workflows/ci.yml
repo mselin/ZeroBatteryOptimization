@@ -36,8 +36,11 @@ jobs:
           python-version: "3.12"
 
       - name: Install clang-format
-        # Pinned so CI and local runs produce identical output.
-        run: pip install "clang-format==22.1.8"
+        # Version and file hash are pinned: identical output in CI and locally,
+        # and a replaced upload on PyPI is refused.
+        # A block, because ":all: " is not allowed in a plain YAML value.
+        run: |
+          pip install --require-hashes --only-binary :all: -r .github/requirements/format.txt
 
       - name: Check formatting of changed lines only
         env:
@@ -76,7 +79,7 @@ jobs:
       - name: Install CMake 3.31
         # The runner image ships an older CMake; the project requires >= 3.31.
         run: |
-          pip install "cmake~=3.31"
+          pip install --require-hashes --only-binary :all: -r .github/requirements/build.txt
           cmake --version
 
       - name: Configure
@@ -113,7 +116,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install CMake 3.31
-        run: pip install "cmake~=3.31"
+        # A block, because ":all: " is not allowed in a plain YAML value.
+        run: |
+          pip install --require-hashes --only-binary :all: -r .github/requirements/build.txt
 
       - name: Build package
         run: cmake --workflow --preset cp0-cross-package
