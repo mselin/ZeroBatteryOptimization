@@ -5,6 +5,8 @@
 
 #include "power_model.h"
 
+#include "atomic_file.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -302,14 +304,7 @@ bool PowerModel::save_sets(const std::string& path) const {
         text << "custom" << (i - kFirstCustomSet) << '='
              << (sets_[i].items ? mask_to_csv(sets_[i].items) : std::string()) << '\n';
     }
-    const std::string temporary = path + ".tmp";
-    {
-        std::ofstream file(temporary, std::ios::trunc);
-        if (!file || !(file << text.str()) || !file.flush()) {
-            return false;
-        }
-    }
-    return std::rename(temporary.c_str(), path.c_str()) == 0;
+    return write_file_atomic(path, text.str());
 }
 
 void CurrentAverager::start(int samples_wanted) {

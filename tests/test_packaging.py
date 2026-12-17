@@ -10,6 +10,8 @@ import configparser
 import os
 import pathlib
 import struct
+import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -92,6 +94,54 @@ class BootUnitTest(unittest.TestCase):
     def test_not_enabled_at_install(self):
         postinst = (ROOT / "packaging/postinst").read_text()
         self.assertNotIn("systemctl enable", postinst)
+
+
+class RemovalScriptTest(unittest.TestCase):
+    """prerm and postrm, run against a scratch directory instead of the system."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = pathlib.Path(self.tmp.name)
+        self.state = self.base / "state"
+        self.state.mkdir()
+        (self.state / "state.json").write_text("{}")
+        self.helper = self.base / "zbo-helper"
+
+    def script(self, name, argument, helper_exit=0):
+        self.helper.write_text("#!/bin/sh\nexit %d\n" % helper_exit)
+        self.helper.chmod(0o755)
+        text = (ROOT / "packaging" / name).read_text()
+        for real, scratch in (("/usr/libexec/zero-battery-opt/zbo-helper", str(self.helper)),
+                              ("/var/lib/zero-battery-opt", str(self.state)),
+                              ("/run/systemd/system", str(self.base / "no-systemd"))):
+            text = text.replace(real, scratch)
+        self.assertNotIn("zero-battery-opt/", text.replace(str(self.base), ""), name)
+        return subprocess.run(["sh", "-c", text, name, argument], capture_output=True, text=True, check=False)
+
+    def test_purge_removes_the_state_after_a_clean_restore(self):
+        self.assertEqual(self.script("prerm", "remove").returncode, 0)
+        self.assertEqual(self.script("postrm", "remove").returncode, 0)
+        self.assertTrue(self.state.exists())
+        self.assertEqual(self.script("postrm", "purge").returncode, 0)
+        self.assertFalse(self.state.exists())
+
+    def test_purge_keeps_the_state_when_the_restore_failed(self):
+        self.assertEqual(self.script("prerm", "remove", helper_exit=1).returncode, 0)
+        result = self.script("postrm", "purge")
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue((self.state / "state.json").exists())
+        self.assertIn("keeping", result.stderr)
+
+    def test_a_later_clean_restore_lets_purge_remove_it(self):
+        self.script("prerm", "remove", helper_exit=1)
+        self.assertEqual(self.script("prerm", "remove").returncode, 0)
+        self.script("postrm", "purge")
+        self.assertFalse(self.state.exists())
+
+    def test_upgrade_does_not_restore_or_mark(self):
+        self.assertEqual(self.script("prerm", "upgrade", helper_exit=1).returncode, 0)
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["state.json"])
 
 
 if __name__ == "__main__":
