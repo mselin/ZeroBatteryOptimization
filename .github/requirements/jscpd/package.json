@@ -1,0 +1,9 @@
+{
+  "name": "zero-battery-opt-gate-tools",
+  "description": "Pins jscpd, the duplicate finder behind the dup gate. Installed by `make gates-tools` with `npm ci`, which refuses any file whose hash is not in package-lock.json. To update: change the version here, then run `npm install --package-lock-only --ignore-scripts` in this directory.",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "dependencies": {
+    "jscpd": "5.4.4"
+  }
+}

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Trailer-free CI guard, for forges where the agent writes its own commits.
+# A pull request may change the oracle (tests/acceptance/, specs/) or everything
+# else, not both. Tests and spec merge first, reviewed by a human.
+# usage: tools/oracle-guard-ci <base>...<head>
+set -euo pipefail
+
+range=${1:?usage: tools/oracle-guard-ci <base>...<head>}
+files=$(git diff --name-only "$range")
+oracle=$(grep -E '^(tests/acceptance/|specs/)' <<<"$files" || true)
+other=$(grep -Ev '^(tests/acceptance/|specs/)' <<<"$files" | grep . || true)
+
+if [ -n "$oracle" ] && [ -n "$other" ]; then
+  echo "this change touches the oracle and other files; split it into two pull requests" >&2
+  echo "oracle paths changed:" >&2
+  while IFS= read -r line; do echo "  $line" >&2; done <<<"$oracle"
+  exit 1
+fi
+exit 0

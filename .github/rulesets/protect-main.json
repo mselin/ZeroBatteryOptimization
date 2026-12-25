@@ -28,7 +28,8 @@
         "required_status_checks": [
           { "context": "build (Ubuntu desktop)", "integration_id": 15368 },
           { "context": "package (arm64 .deb)", "integration_id": 15368 },
-          { "context": "format (changed lines)", "integration_id": 15368 }
+          { "context": "format (changed lines)", "integration_id": 15368 },
+          { "context": "guards (gates and path rules)", "integration_id": 15368 }
         ]
       }
     }

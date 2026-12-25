@@ -1,0 +1,19 @@
+# Analyzers for the gates (make gates-tools, the CI guards job). Installed with
+#   pip install --require-hashes --only-binary :all: -r <this file>
+# so pip refuses any file whose SHA-256 is not listed here.
+# ruff: complexity of the Python code. vulture: unused Python code.
+# lizard: complexity of the C++ code; pathspec and Pygments are what it needs.
+# The ruff hash is that of the x86-64 glibc Linux wheel on PyPI (the CI runner);
+# the other four are pure Python, with one wheel for every platform.
+# To update: change the version, then replace the hash with the "SHA256"
+# value shown for that wheel under "Download files" on the PyPI project page.
+ruff==0.16.9 \
+    --hash=sha256:a21713e629d3e5bdb2f5c2def1cc7f04f47fa8e1a7eb0571b4a28e1da64bc728
+vulture==2.16 \
+    --hash=sha256:6e0f1c312cef1c87856957e5c2ca9608834a7c794c2180477f30bf0e4cc58eee
+lizard==1.26.2 \
+    --hash=sha256:0c479896a9042a016dbc6696532ccb14a4c9331be2378eb8bea5f1d2f0cef182
+pathspec==1.1.1 \
+    --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
+Pygments==2.21.1 \
+    --hash=sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6

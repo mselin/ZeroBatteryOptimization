@@ -139,6 +139,85 @@ jobs:
           version=$(sed -n 's/^project(.* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
+  # The agents' guardrails (AGENTS.md): the checks of `make check-fast`, shellcheck,
+  # the gates, and what a pull request may touch. A cloud session loads no hooks,
+  # so this job is where the rules are enforced. It builds nothing and has no secret.
+  guards:
+    name: guards (gates and path rules)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The gates compare with the base commit, so they need the history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the gates' analyzers
+        # ruff, vulture and lizard are pinned by hash and jscpd by its lock file
+        # (see `gates-tools` in the Makefile); cppcheck and shellcheck are the
+        # runner image's own packages.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppcheck shellcheck
+          make gates-tools
+
+      # A pull request is judged against the commit it branched from. Without
+      # GATE_BASE, a push is judged against the commit before it.
+      - name: Find the base commit of the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          echo "GATE_BASE=$(git merge-base "origin/${BASE_REF}" HEAD)" >> "${GITHUB_ENV}"
+
+      - name: Python tests and the sudoers rule
+        run: make test check-sudoers
+
+      - name: shellcheck on the hooks, the tools and the maintainer scripts
+        run: make check-shell
+
+      - name: "Gates: no new duplication, unused code, over-complex function or suppression"
+        run: make gates-all
+
+      - name: New functions and similar ones, for the reviewer
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo '### Gates report'
+            echo '```'
+            make --no-print-directory gates-report
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: A pull request changes the oracle or the rest, not both
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: tools/oracle-guard-ci "origin/${BASE_REF}...HEAD"
+
+      - name: A commit made in a role stays in that role's lane
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: tools/path-guard-ci "origin/${BASE_REF}..HEAD"
+
+      - name: Blast radius of the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          radius=$(tools/blast-radius "origin/${BASE_REF}...HEAD")
+          echo "Blast radius: **${radius}**" >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${radius}" = high ]; then
+            echo "::notice title=Blast radius high::This pull request touches a guardrail, the oracle or what runs as root: the owner reads it with care before merging."
+          fi
+
   # Separate from the build on purpose: the job that runs downloaded build code
   # has a read-only token, and the job that can write only handles the result.
   release:

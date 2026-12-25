@@ -1,0 +1,9 @@
+{
+  "minTokens": 50,
+  "minLines": 5,
+  "mode": "weak",
+  "ignoreIdentifiers": true,
+  "ignoreLiterals": true,
+  "formatsNames": { "python": ["zbo-helper", "mock-helper"] },
+  "ignore": ["**/generated/**", "**/migrations/**", "**/*.min.*", "src/config/**"]
+}
