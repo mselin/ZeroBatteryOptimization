@@ -10,6 +10,7 @@
 #pragma once
 
 #include "helper_client.h"
+#include "measurement.h"
 #include "pending_changes.h"
 #include "power_model.h"
 #include "subjects.h"

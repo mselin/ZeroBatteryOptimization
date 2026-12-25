@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <utility>
 
 namespace model {
 namespace {
@@ -31,34 +32,6 @@ constexpr std::array<ItemInfo, kItemCount> kItems = {{
     {"wifi_radio", "Wi-Fi radio off", "Turn Wi-Fi off completely (drops SSH!)", true},
     {"eth_sleep", "Ethernet sleep", "Let the USB Ethernet chip sleep when unused", false},
 }};
-
-constexpr ItemMask bit(std::string_view id) {
-    for (std::size_t i = 0; i < kItems.size(); ++i) {
-        if (id == kItems[i].id) {
-            return 1U << i;
-        }
-    }
-    return 0;
-}
-
-constexpr ItemMask kLightSet = bit("wifi_ps") | bit("governor") | bit("leds");
-constexpr ItemMask kBalancedSet =
-    kLightSet | bit("bt") | bit("journal") | bit("services") | bit("media") | bit("eth_sleep");
-constexpr ItemMask kMaxSet = kAllItems & ~bit("wifi_radio");
-
-std::vector<std::string_view> split(std::string_view text, char separator) {
-    std::vector<std::string_view> parts;
-    std::size_t start = 0;
-    while (true) {
-        const auto end = text.find(separator, start);
-        if (end == std::string_view::npos) {
-            parts.push_back(text.substr(start));
-            return parts;
-        }
-        parts.push_back(text.substr(start, end - start));
-        start = end + 1;
-    }
-}
 
 } // namespace
 
@@ -87,6 +60,26 @@ std::string mask_to_csv(ItemMask mask) {
     }
     return csv.empty() ? "none" : csv;
 }
+
+namespace {
+
+// Cuts `text` at every `separator`. There is always at least one part, and
+// the parts point into `text`.
+std::vector<std::string_view> split(std::string_view text, char separator) {
+    std::vector<std::string_view> parts;
+    std::size_t start = 0;
+    while (true) {
+        const auto end = text.find(separator, start);
+        if (end == std::string_view::npos) {
+            parts.push_back(text.substr(start));
+            return parts;
+        }
+        parts.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+}
+
+} // namespace
 
 ItemMask csv_to_mask(std::string_view csv) {
     ItemMask mask = 0;
@@ -120,6 +113,27 @@ int mask_count(ItemMask mask) {
     return count;
 }
 
+namespace {
+
+// The built-in sets. Each holds the one before it, and none switches the
+// Wi-Fi radio off: that cuts the connection the user may be working over, so
+// it is only ever the user's own choice.
+constexpr ItemMask bit(std::string_view id) {
+    for (std::size_t i = 0; i < kItems.size(); ++i) {
+        if (id == kItems[i].id) {
+            return 1U << i;
+        }
+    }
+    return 0;
+}
+
+constexpr ItemMask kLightSet = bit("wifi_ps") | bit("governor") | bit("leds");
+constexpr ItemMask kBalancedSet =
+    kLightSet | bit("bt") | bit("journal") | bit("services") | bit("media") | bit("eth_sleep");
+constexpr ItemMask kMaxSet = kAllItems & ~bit("wifi_radio");
+
+} // namespace
+
 PowerModel::PowerModel()
     : sets_{{
           {"Light", '1', false, kLightSet},
@@ -130,84 +144,127 @@ PowerModel::PowerModel()
       }} {
 }
 
-bool PowerModel::parse_status(std::string_view text) {
+namespace {
+
+// What one status text says. It is gathered line by line and taken over by
+// the model only when the text turns out to be a status, so a refresh that
+// failed (sudo asking for a password, a helper that stopped half way) keeps
+// the last good state on the screen.
+struct StatusDraft {
     std::array<ItemStatus, kItemCount> items{};
     std::string version;
     std::string governor_target;
     std::vector<std::string> governors;
-    int backlight = -1;
+    int backlight_percent = -1;
     // An older helper has no such line: treat that as "not available".
     Autostart autostart = Autostart::Unavailable;
-    int seen = 0;
+    int items_seen = 0;
+};
 
-    for (auto line : split(text, '\n')) {
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        const auto fields = split(line, '|');
-        if (fields[0] == "zbo" && fields.size() >= 2) {
-            version = std::string(fields[1]);
-        } else if (fields[0] == "item" && fields.size() >= 5) {
-            const int index = item_index(fields[1]);
-            if (index < 0) {
-                continue;
-            }
-            auto& item = items[static_cast<std::size_t>(index)];
-            item.state = fields[2] == "on"    ? ItemState::On
-                         : fields[2] == "off" ? ItemState::Off
-                                              : ItemState::Unavailable;
-            item.managed = fields[3] == "1";
-            item.detail = std::string(fields[4]);
-            ++seen;
-        } else if (fields[0] == "governors" && fields.size() >= 3) {
-            governor_target = std::string(fields[1]);
-            for (const auto name : split(fields[2], ',')) {
-                if (!name.empty()) {
-                    governors.emplace_back(name);
-                }
-            }
-        } else if (fields[0] == "backlight" && fields.size() >= 2 && !fields[1].empty()) {
-            const std::string value(fields[1]);
-            char* end = nullptr;
-            const long parsed = std::strtol(value.c_str(), &end, 10);
-            if (end && *end == '\0' && parsed >= 0 && parsed <= 100) {
-                backlight = static_cast<int>(parsed);
-            }
-        }
-        else if (fields[0] == "autostart" && fields.size() >= 2) {
-            autostart = fields[1] == "on"    ? Autostart::On
-                        : fields[1] == "off" ? Autostart::Off
-                                             : Autostart::Unavailable;
-        }
-    }
+using Fields = std::vector<std::string_view>;
 
-    if (version.empty() || seen == 0) {
-        return false;
+// item|<id>|on, off or na|<managed: 1 or 0>|<detail>
+// An item this build does not know is skipped and does not count.
+void read_item(const Fields& fields, StatusDraft& draft) {
+    const int index = fields.size() >= 5 ? item_index(fields[1]) : -1;
+    if (index < 0) {
+        return;
     }
-    items_ = std::move(items);
-    helper_version_ = std::move(version);
-    governor_target_ = std::move(governor_target);
-    governors_ = std::move(governors);
-    backlight_percent_ = backlight;
-    autostart_ = autostart;
-    status_valid_ = true;
-    return true;
+    auto& item = draft.items[static_cast<std::size_t>(index)];
+    item.state = fields[2] == "on"    ? ItemState::On
+                 : fields[2] == "off" ? ItemState::Off
+                                      : ItemState::Unavailable;
+    item.managed = fields[3] == "1";
+    item.detail = std::string(fields[4]);
+    ++draft.items_seen;
 }
 
-std::string PowerModel::cycle_governor(std::string_view current, int direction) const {
-    if (governors_.empty()) {
-        return {};
+// governors|<stored choice>|<name>,<name>,...
+void read_governors(const Fields& fields, StatusDraft& draft) {
+    if (fields.size() < 3) {
+        return;
     }
-    const auto count = static_cast<int>(governors_.size());
-    int index = 0;
-    for (int i = 0; i < count; ++i) {
-        if (governors_[static_cast<std::size_t>(i)] == current) {
-            index = i + (direction < 0 ? -1 : 1);
-            break;
+    draft.governor_target = std::string(fields[1]);
+    for (const auto name : split(fields[2], ',')) {
+        if (!name.empty()) {
+            draft.governors.emplace_back(name);
         }
     }
-    index = ((index % count) + count) % count;
-    return governors_[static_cast<std::size_t>(index)];
+}
+
+// backlight|<percent>
+// Anything but a whole number from 0 to 100 is not taken.
+void read_backlight(const Fields& fields, StatusDraft& draft) {
+    if (fields[1].empty()) {
+        return;
+    }
+    const std::string value(fields[1]);
+    char* end = nullptr;
+    const long parsed = std::strtol(value.c_str(), &end, 10);
+    if (end && *end == '\0' && parsed >= 0 && parsed <= 100) {
+        draft.backlight_percent = static_cast<int>(parsed);
+    }
+}
+
+// autostart|on or off
+// Any other word (a unit that is masked or missing) means it cannot be used.
+void read_autostart(const Fields& fields, StatusDraft& draft) {
+    draft.autostart = fields[1] == "on"    ? Autostart::On
+                      : fields[1] == "off" ? Autostart::Off
+                                           : Autostart::Unavailable;
+}
+
+// zbo|<version>
+void read_version(const Fields& fields, StatusDraft& draft) {
+    draft.version = std::string(fields[1]);
+}
+
+// The kinds of line a status has, each with the function that reads it.
+using LineReader = void (*)(const Fields&, StatusDraft&);
+constexpr std::array<std::pair<std::string_view, LineReader>, 5> kLineReaders = {{
+    {"zbo", read_version},
+    {"item", read_item},
+    {"governors", read_governors},
+    {"backlight", read_backlight},
+    {"autostart", read_autostart},
+}};
+
+// A status line is a kind and its values, separated by '|'. Every kind has at
+// least one value, and a line of a kind this build does not know is skipped.
+void read_status_line(std::string_view line, StatusDraft& draft) {
+    if (!line.empty() && line.back() == '\r') {
+        line.remove_suffix(1);
+    }
+    const Fields fields = split(line, '|');
+    if (fields.size() < 2) {
+        return;
+    }
+    for (const auto& [kind, read] : kLineReaders) {
+        if (fields[0] == kind) {
+            read(fields, draft);
+            return;
+        }
+    }
+}
+
+} // namespace
+
+bool PowerModel::parse_status(std::string_view text) {
+    StatusDraft draft;
+    for (const auto line : split(text, '\n')) {
+        read_status_line(line, draft);
+    }
+    if (draft.version.empty() || draft.items_seen == 0) {
+        return false;
+    }
+    items_ = std::move(draft.items);
+    helper_version_ = std::move(draft.version);
+    governor_target_ = std::move(draft.governor_target);
+    governors_ = std::move(draft.governors);
+    backlight_percent_ = draft.backlight_percent;
+    autostart_ = draft.autostart;
+    status_valid_ = true;
+    return true;
 }
 
 ItemMask PowerModel::managed_mask() const {
@@ -232,6 +289,22 @@ ItemMask PowerModel::available_mask() const {
         mask |= items_[i].state != ItemState::Unavailable ? (1U << i) : 0U;
     }
     return mask;
+}
+
+std::string PowerModel::cycle_governor(std::string_view current, int direction) const {
+    if (governors_.empty()) {
+        return {};
+    }
+    const auto count = static_cast<int>(governors_.size());
+    int index = 0;
+    for (int i = 0; i < count; ++i) {
+        if (governors_[static_cast<std::size_t>(i)] == current) {
+            index = i + (direction < 0 ? -1 : 1);
+            break;
+        }
+    }
+    index = ((index % count) + count) % count;
+    return governors_[static_cast<std::size_t>(index)];
 }
 
 void PowerModel::toggle_selected(std::size_t index) {
@@ -305,54 +378,6 @@ bool PowerModel::save_sets(const std::string& path) const {
              << (sets_[i].items ? mask_to_csv(sets_[i].items) : std::string()) << '\n';
     }
     return write_file_atomic(path, text.str());
-}
-
-void CurrentAverager::start(int samples_wanted) {
-    running_ = samples_wanted > 0;
-    wanted_ = samples_wanted;
-    taken_ = 0;
-    sum_ = 0.0;
-    missed_ = 0;
-}
-
-void CurrentAverager::cancel() {
-    running_ = false;
-    taken_ = 0;
-    sum_ = 0.0;
-    missed_ = 0;
-}
-
-void CurrentAverager::clear() {
-    cancel();
-    has_latest_ = false;
-    has_previous_ = false;
-}
-
-bool CurrentAverager::miss() {
-    if (!running_ || ++missed_ < kMaxMissed) {
-        return false;
-    }
-    cancel();
-    return true;
-}
-
-bool CurrentAverager::add(double milliamps) {
-    if (!running_) {
-        return false;
-    }
-    sum_ += milliamps;
-    missed_ = 0;
-    if (++taken_ < wanted_) {
-        return false;
-    }
-    running_ = false;
-    if (has_latest_) {
-        previous_ = latest_;
-        has_previous_ = true;
-    }
-    latest_ = sum_ / taken_;
-    has_latest_ = true;
-    return true;
 }
 
 } // namespace model

@@ -1,8 +1,20 @@
 // SPDX-FileCopyrightText: 2026 mselin
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host-side checks for the plain C++ model (no LVGL needed).
+//
+// Host-side checks for the model (src/model), the part of the app that has no
+// LVGL in it. CMake builds this file into one program and runs it as the test
+// `power_model` (make check-build).
+//
+// Nothing here needs a device or the root helper. The helper is stood in for
+// by kStatus, a status text as `zbo-helper status` prints it, and the files
+// the model writes go to the temporary directory.
+//
+// The tests follow the model's headers: power_model.h, pending_changes.h,
+// measurement.h and atomic_file.h. A check that fails is reported with its
+// line and the run goes on, so one run shows every failure.
 
 #include "atomic_file.h"
+#include "measurement.h"
 #include "pending_changes.h"
 #include "power_model.h"
 
@@ -25,6 +37,8 @@ int failures = 0;
             ++failures;                                                          \
         }                                                                        \
     } while (false)
+
+// The state of the power tweaks: power_model.h.
 
 const char* kStatus =
     "zbo|0.1.0\n"
@@ -76,6 +90,23 @@ void test_parse() {
     CHECK(m.backlight_percent() == 60);
 }
 
+void test_governor_choice() {
+    model::PowerModel m;
+    CHECK(m.parse_status(kStatus));
+    // The cycle follows the stored choice even though the running governor
+    // (what the old code started from) stays the same.
+    std::string choice = m.governor_target();
+    CHECK(choice == "schedutil");
+    choice = m.cycle_governor(choice, 1);
+    m.set_governor_target(choice);
+    CHECK(m.governor_target() == "performance");
+    choice = m.cycle_governor(m.governor_target(), 1);
+    m.set_governor_target(choice);
+    CHECK(m.governor_target() == "ondemand");
+    CHECK(m.parse_status(kStatus)); // the helper's answer wins
+    CHECK(m.governor_target() == "schedutil");
+}
+
 void test_masks() {
     CHECK(model::mask_to_csv(0) == "none");
     CHECK(model::mask_to_csv(model::csv_to_mask("bt,wifi_ps")) == "wifi_ps,bt");
@@ -115,82 +146,7 @@ void test_sets() {
     CHECK(!loaded.load_sets(path));
 }
 
-void test_averager() {
-    model::CurrentAverager a;
-    CHECK(!a.add(100));
-    a.start(2);
-    CHECK(!a.add(100));
-    CHECK(a.add(300));
-    CHECK(a.has_latest() && !a.has_previous());
-    CHECK(a.latest() == 200);
-    a.start(1);
-    CHECK(a.add(150));
-    CHECK(a.has_previous() && a.previous() == 200 && a.latest() == 150);
-    a.clear();
-    CHECK(!a.has_latest() && !a.running());
-
-    // Missing readings: a few are tolerated, a run of them ends the run and
-    // leaves the stored results alone.
-    a.start(1);
-    CHECK(a.add(120));
-    CHECK(!a.miss()); // not running: nothing to give up
-    a.start(3);
-    CHECK(!a.add(100));
-    CHECK(!a.miss());
-    CHECK(!a.miss());
-    CHECK(!a.add(100)); // a reading in between starts the count again
-    CHECK(!a.miss());
-    CHECK(!a.miss());
-    CHECK(a.miss());
-    CHECK(!a.running());
-    CHECK(a.has_latest() && a.latest() == 120);
-    a.start(2); // and the next run starts clean
-    CHECK(!a.miss());
-    CHECK(!a.add(10));
-    CHECK(a.add(30));
-    CHECK(a.latest() == 20 && a.previous() == 120);
-}
-
-void test_counter_rate() {
-    model::CounterRate r;
-    CHECK(r.update(1000, 1000) == 0.0); // first reading: nothing to compare with
-    CHECK(r.update(9000, 1000) == 8000.0);
-    CHECK(r.update(13000, 500) == 8000.0);
-    CHECK(r.update(13000, 0) == 8000.0); // no time passed: keep the last rate
-    CHECK(r.update(13040, 1000) == 40.0);
-
-    // The counter vanished (driver unbound): no stale rate, no hub reminder.
-    CHECK(r.update(21040, 1000) == 8000.0);
-    CHECK(r.update(-1, 1000) == 0.0);
-    CHECK(r.rate() == 0.0);
-    CHECK(r.update(-1, 1000) == 0.0);
-    // Back again: the first reading only sets the starting point.
-    CHECK(r.update(500, 1000) == 0.0);
-    CHECK(r.update(8500, 1000) == 8000.0);
-
-    // Went backwards (driver reloaded, counter restarted).
-    CHECK(r.update(100, 1000) == 0.0);
-    CHECK(r.update(140, 1000) == 40.0);
-}
-
-void test_governor_choice() {
-    model::PowerModel m;
-    CHECK(m.parse_status(kStatus));
-    // The cycle follows the stored choice even though the running governor
-    // (what the old code started from) stays the same.
-    std::string choice = m.governor_target();
-    CHECK(choice == "schedutil");
-    choice = m.cycle_governor(choice, 1);
-    m.set_governor_target(choice);
-    CHECK(m.governor_target() == "performance");
-    choice = m.cycle_governor(m.governor_target(), 1);
-    m.set_governor_target(choice);
-    CHECK(m.governor_target() == "ondemand");
-    CHECK(m.parse_status(kStatus)); // the helper's answer wins
-    CHECK(m.governor_target() == "schedutil");
-}
-
-} // namespace
+// Changes that are under way: pending_changes.h.
 
 void test_change_tracker() {
     model::ChangeTracker t;
@@ -280,14 +236,76 @@ void test_backlight_request() {
     CHECK(b.request(40)); // and the next step starts a run again
 }
 
-static std::string slurp(const std::filesystem::path& path) {
+// Figures from the readings: measurement.h.
+
+void test_averager() {
+    model::CurrentAverager a;
+    CHECK(!a.add(100));
+    a.start(2);
+    CHECK(!a.add(100));
+    CHECK(a.add(300));
+    CHECK(a.has_latest() && !a.has_previous());
+    CHECK(a.latest() == 200);
+    a.start(1);
+    CHECK(a.add(150));
+    CHECK(a.has_previous() && a.previous() == 200 && a.latest() == 150);
+    a.clear();
+    CHECK(!a.has_latest() && !a.running());
+
+    // Missing readings: a few are tolerated, a run of them ends the run and
+    // leaves the stored results alone.
+    a.start(1);
+    CHECK(a.add(120));
+    CHECK(!a.miss()); // not running: nothing to give up
+    a.start(3);
+    CHECK(!a.add(100));
+    CHECK(!a.miss());
+    CHECK(!a.miss());
+    CHECK(!a.add(100)); // a reading in between starts the count again
+    CHECK(!a.miss());
+    CHECK(!a.miss());
+    CHECK(a.miss());
+    CHECK(!a.running());
+    CHECK(a.has_latest() && a.latest() == 120);
+    a.start(2); // and the next run starts clean
+    CHECK(!a.miss());
+    CHECK(!a.add(10));
+    CHECK(a.add(30));
+    CHECK(a.latest() == 20 && a.previous() == 120);
+}
+
+void test_counter_rate() {
+    model::CounterRate r;
+    CHECK(r.update(1000, 1000) == 0.0); // first reading: nothing to compare with
+    CHECK(r.update(9000, 1000) == 8000.0);
+    CHECK(r.update(13000, 500) == 8000.0);
+    CHECK(r.update(13000, 0) == 8000.0); // no time passed: keep the last rate
+    CHECK(r.update(13040, 1000) == 40.0);
+
+    // The counter vanished (driver unbound): no stale rate, no hub reminder.
+    CHECK(r.update(21040, 1000) == 8000.0);
+    CHECK(r.update(-1, 1000) == 0.0);
+    CHECK(r.rate() == 0.0);
+    CHECK(r.update(-1, 1000) == 0.0);
+    // Back again: the first reading only sets the starting point.
+    CHECK(r.update(500, 1000) == 0.0);
+    CHECK(r.update(8500, 1000) == 8000.0);
+
+    // Went backwards (driver reloaded, counter restarted).
+    CHECK(r.update(100, 1000) == 0.0);
+    CHECK(r.update(140, 1000) == 40.0);
+}
+
+// Writing a file in one piece: atomic_file.h.
+
+std::string slurp(const std::filesystem::path& path) {
     std::ifstream file(path);
     std::ostringstream text;
     text << file.rdbuf();
     return text.str();
 }
 
-static void test_atomic_write() {
+void test_atomic_write() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("zbo-atomic-" + std::to_string(::getpid()));
     fs::remove_all(dir);
@@ -314,16 +332,18 @@ static void test_atomic_write() {
     fs::remove_all(dir);
 }
 
+} // namespace
+
 int main() {
-    test_atomic_write();
-    test_change_tracker();
-    test_backlight_request();
     test_parse();
+    test_governor_choice();
     test_masks();
     test_sets();
+    test_change_tracker();
+    test_backlight_request();
     test_averager();
     test_counter_rate();
-    test_governor_choice();
+    test_atomic_write();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return EXIT_FAILURE;
