@@ -11,6 +11,8 @@
 - [ ] `cmake --preset linux-x86-64` and `cmake --build --preset linux-x86-64-dbg` pass locally
 - [ ] Desktop simulator launched, and the touched screens / input paths were exercised
 - [ ] `git clang-format --diff origin/main -- .` is clean for the changed lines
+- [ ] `make check-fast` passes (Python tests, the sudoers rule, the gates)
+- [ ] `tools/blast-radius origin/main...HEAD` is stated when it prints `high`, with the reason
 
 ## Review checklist
 
