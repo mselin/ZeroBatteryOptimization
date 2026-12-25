@@ -12,30 +12,13 @@
 namespace viewmodel {
 namespace {
 
+// Every result carries the tag of its request. A status run only reads; any
+// other run changes the system and has an entry in pending_runs_.
 constexpr int kTagStatus = 0;
 constexpr int kTagMutation = 1;
+// Lowest level the backlight keys reach, in percent. The helper holds the
+// same limit, so the level shown is the level set.
 constexpr int kBacklightMin = 5;
-
-// The helper prints one line per action and "error: ..." on failure; the last
-// meaningful line is what fits on a toast.
-std::string last_line(const std::string& text, bool errors_only) {
-    std::istringstream lines(text);
-    std::string line;
-    std::string best;
-    while (std::getline(lines, line)) {
-        if (line.empty()) {
-            continue;
-        }
-        const bool is_error = line.rfind("error:", 0) == 0 || line.rfind("sudo:", 0) == 0;
-        if (!errors_only || is_error) {
-            best = line;
-        }
-    }
-    if (best.size() > 60) {
-        best.resize(60);
-    }
-    return best;
-}
 
 } // namespace
 
@@ -68,23 +51,6 @@ void PowerViewModel::touch() {
     revision_.set(revision_.value() + 1);
 }
 
-void PowerViewModel::notify(const std::string& message, NoticeTone tone) {
-    if (notify_) {
-        notify_(message, tone);
-    }
-}
-
-void PowerViewModel::confirm(bool ask,
-                             const std::string& title,
-                             const std::string& body,
-                             std::function<void()> action) {
-    if (ask && confirm_) {
-        confirm_(title, body, std::move(action));
-    } else if (action) {
-        action();
-    }
-}
-
 void PowerViewModel::refresh_status() {
     if (status_queued_) {
         return;
@@ -92,21 +58,6 @@ void PowerViewModel::refresh_status() {
     status_queued_ = true;
     helper_.submit(kTagStatus, {"status"}, false);
     lv_timer_resume(poll_timer_);
-}
-
-void PowerViewModel::mutate(std::vector<std::string> args,
-                            std::string description,
-                            const model::ChangeScope& scope,
-                            bool backlight_step) {
-    pending_runs_.push_back({std::move(description), backlight_step});
-    changes_.begin(scope);
-    helper_.submit(kTagMutation, std::move(args), true);
-    lv_timer_resume(poll_timer_);
-    touch();
-}
-
-void PowerViewModel::notify_busy() {
-    notify("Still working on the last change", NoticeTone::Info);
 }
 
 void PowerViewModel::apply(model::ItemMask mask) {
@@ -258,6 +209,28 @@ bool PowerViewModel::save_selection_to(std::size_t set_index) {
     return true;
 }
 
+void PowerViewModel::confirm(bool ask,
+                             const std::string& title,
+                             const std::string& body,
+                             std::function<void()> action) {
+    if (ask && confirm_) {
+        confirm_(title, body, std::move(action));
+    }
+    else if (action) {
+        action();
+    }
+}
+
+void PowerViewModel::notify(const std::string& message, NoticeTone tone) {
+    if (notify_) {
+        notify_(message, tone);
+    }
+}
+
+void PowerViewModel::notify_busy() {
+    notify("Still working on the last change", NoticeTone::Info);
+}
+
 void PowerViewModel::toggle_measurement() {
     if (averager_.running()) {
         averager_.cancel();
@@ -301,6 +274,49 @@ void PowerViewModel::take_sample() {
     touch();
 }
 
+void PowerViewModel::sample_timer_cb(lv_timer_t* timer) {
+    static_cast<PowerViewModel*>(lv_timer_get_user_data(timer))->take_sample();
+}
+
+namespace {
+
+// The helper prints one line per action and "error: ..." on failure; the last
+// meaningful line is what fits on a toast.
+std::string last_line(const std::string& text, bool errors_only) {
+    std::istringstream lines(text);
+    std::string line;
+    std::string best;
+    while (std::getline(lines, line)) {
+        if (line.empty()) {
+            continue;
+        }
+        const bool is_error = line.rfind("error:", 0) == 0 || line.rfind("sudo:", 0) == 0;
+        if (!errors_only || is_error) {
+            best = line;
+        }
+    }
+    if (best.size() > 60) {
+        best.resize(60);
+    }
+    return best;
+}
+
+} // namespace
+
+// Takes every result the helper has ready, in the order the runs were asked
+// for. Runs end in that order too, which is what lets a result be matched to
+// its request without an id:
+//
+// - A status result is parsed into the model. It was read after every change
+//   that has finished so far, so those changes stop blocking their rows.
+//   While a backlight run is still out, the level the user asked for stays on
+//   screen in place of the older one this status carries.
+// - Any other result belongs to the oldest entry of pending_runs_. After a
+//   backlight step, a level asked for during the run is sent straight away,
+//   without a notice. Otherwise the user is told how the run went, with the
+//   helper's own last error line when it failed, and a status is asked for.
+//
+// The poll timer is paused again once the helper has nothing left to do.
 void PowerViewModel::poll_helper() {
     platform::HelperResult result;
     bool changed = false;
@@ -362,12 +378,19 @@ void PowerViewModel::poll_helper() {
     }
 }
 
-void PowerViewModel::sample_timer_cb(lv_timer_t* timer) {
-    static_cast<PowerViewModel*>(lv_timer_get_user_data(timer))->take_sample();
-}
-
 void PowerViewModel::poll_timer_cb(lv_timer_t* timer) {
     static_cast<PowerViewModel*>(lv_timer_get_user_data(timer))->poll_helper();
+}
+
+void PowerViewModel::mutate(std::vector<std::string> args,
+                            std::string description,
+                            const model::ChangeScope& scope,
+                            bool backlight_step) {
+    pending_runs_.push_back({std::move(description), backlight_step});
+    changes_.begin(scope);
+    helper_.submit(kTagMutation, std::move(args), true);
+    lv_timer_resume(poll_timer_);
+    touch();
 }
 
 } // namespace viewmodel
