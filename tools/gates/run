@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# Duplication, complexity and dead-code gates, the suppression lock and the
+# helper-path rule. Each one fails only on what the change introduces.
+#
+# usage: tools/gates/run [fast|all|report|dup|complexity|dead|suppressions|helpers|symbols|similar]
+#   fast    the gates named in GATE_FAST (the Stop hook, through make check-fast)
+#   all     every gate (CI)
+#   report  advisory: new symbols and structurally similar functions; always exits 0
+# Settings: .gates/gates.conf. Base commit: GATE_BASE, see lib.sh.
+set -u
+
+here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=tools/gates/lib.sh
+. "$here/lib.sh"
+cd "$(git rev-parse --show-toplevel)" || exit 64
+
+GATE_STACKS=""
+GATE_SRC="src"
+GATE_FAST="dup complexity dead suppressions helpers"
+GATE_PY_COMPLEXITY_RULES="C901"
+GATE_PY_MAX_COMPLEXITY=10
+GATE_PY_DEAD_PATHS="src tests"
+GATE_PY_DEAD_ARGS="--config .gates/vulture.toml"
+GATE_GO_COMPLEXITY_LINTERS="gocognit,cyclop"
+GATE_GO_DEAD_LINTERS="unused"
+GATE_CS_BUILD="dotnet build --no-incremental -nologo -v:q -clp:NoSummary"
+GATE_CS_COMPLEXITY_IDS="CA1502"
+GATE_CS_DEAD_IDS="IDE0051|IDE0052|CS0169|CS0414"
+GATE_JAVA_COMPLEXITY_RULES="CognitiveComplexity|CyclomaticComplexity"
+GATE_JAVA_DEAD_RULES="UnusedPrivateMethod|UnusedPrivateField|UnusedLocalVariable"
+GATE_COMPLEXITY_CMD=""
+GATE_DEAD_CMD=""
+GATE_HELPER_NAMES="util|helper"
+GATE_SKIP_PATHS='^(\.gates/|tools/|docs/)|\.md$'
+GATE_SIMILARITY=0.5
+# shellcheck source=/dev/null
+[ -f .gates/gates.conf ] && . .gates/gates.conf
+
+has_stack() { case " $GATE_STACKS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+cache=${GATE_CACHE:-${TMPDIR:-/tmp}/gates-cache}
+# Go writes a build cache; inside a sandbox the default location is read-only.
+if has_stack go && command -v go >/dev/null 2>&1 && [ ! -w "$(go env GOCACHE 2>/dev/null)" ]; then
+  export GOCACHE=$cache/go-build GOLANGCI_LINT_CACHE=$cache/golangci-lint
+  mkdir -p "$GOCACHE" "$GOLANGCI_LINT_CACHE"
+fi
+
+base=$(gate_base) || exit 64
+short=$(git rev-parse --short "$base")
+read -r -a src <<<"$GATE_SRC"
+GATE_RUN_TMP=$(mktemp -d) || exit 64
+export GATE_RUN_TMP
+trap 'rm -rf "$GATE_RUN_TMP"' EXIT
+
+split() { read -r -a words <<<"$1"; }
+
+need() {
+  command -v "$1" >/dev/null 2>&1 && return 0
+  echo "gate $2: $1 not found. Install it, or the gate cannot judge this change." >&2
+  return 3
+}
+
+# Added lines outside the paths the suppression and helper rules leave alone.
+added_lines() {
+  gate_added_lines "$base" | SKIP=$GATE_SKIP_PATHS awk -F'\t' '$1 !~ ENVIRON["SKIP"]'
+}
+
+# New clones only. The baseline is the clone list of the base commit, built once
+# per commit from an extracted copy (jscpd's own --baseline-from-ref needs to
+# write under .git, which a sandboxed agent cannot).
+jscpd_new() {
+  local baseline tree dir
+  baseline=$cache/jscpd-$(gate_key "$base" "$GATE_SRC").json
+  if [ ! -f "$baseline" ]; then
+    tree=$GATE_RUN_TMP/base
+    if ! mkdir -p "$cache" || ! gate_base_tree "$base" "$tree"; then echo "cannot read $base"; return 64; fi
+    for dir in "${src[@]}"; do mkdir -p "$tree/$dir"; done
+    (cd "$tree" && jscpd "${src[@]}" --config .gates/jscpd.json --baseline "$baseline.tmp" --update-baseline \
+      --reporters silent --no-tips) >/dev/null 2>&1 || { echo "jscpd could not scan the base commit"; return 64; }
+    mv "$baseline.tmp" "$baseline"
+    rm -rf "$tree"
+  fi
+  jscpd "${src[@]}" --config .gates/jscpd.json --baseline "$baseline" --new-only --fail-on-new-clones \
+    --absolute --reporters console --no-colors --no-tips "$@" 2>&1 | sed "s#$PWD/##g"
+  return "${PIPESTATUS[0]}"
+}
+
+gate_dup() {
+  local out
+  need jscpd dup || return
+  out=$(jscpd_new) && return 0
+  if ! grep -q '^Clone found' <<<"$out"; then
+    echo "gate dup: jscpd failed"
+    tail -n 15 <<<"$out"
+    return 1
+  fi
+  echo "gate dup: duplicated code introduced since $short. Call the existing code, or move it to a shared home."
+  grep -E -A2 '^Clone found' <<<"$out" | grep -v '^--$'
+  return 1
+}
+
+fallow_audit() {
+  local label=$1 analysis=$2 out note=""
+  need fallow "$label" || return
+  out=$(fallow audit --base "$base" --only-analyses "$analysis" --fail-on-findings --config .gates/fallow.json --no-cache 2>&1) && return 0
+  # Fallow compares with the base in a git worktree. Where .git is read-only
+  # (a sandboxed agent) that fails, so judge every finding in the changed files instead.
+  if grep -q 'could not create a temporary worktree' <<<"$out"; then
+    out=$(fallow audit --base "$base" --gate all --only-analyses "$analysis" --fail-on-findings --config .gates/fallow.json --no-cache 2>&1) && return 0
+    note=" (no base comparison here: every finding in the changed files counts)"
+  fi
+  echo "gate $label: fallow audit ($analysis) failed for the change since $short$note"
+  grep -Ev '^[[:space:]]*$|WARN |https://|verify sentinel' <<<"$out" | tail -n 25
+  return 1
+}
+
+gate_complexity() {
+  local rc=0 words
+  if has_stack python; then
+    "$here/introduced" complexity -- ruff check --isolated --no-cache --output-format concise \
+      --select "$GATE_PY_COMPLEXITY_RULES" --config "lint.mccabe.max-complexity = $GATE_PY_MAX_COMPLEXITY" "${src[@]}" || rc=1
+  fi
+  if has_stack go; then
+    "$here/introduced" complexity -- golangci-lint run --config .gates/golangci.yml --enable-only "$GATE_GO_COMPLEXITY_LINTERS" \
+      --output.text.print-issued-lines=false --output.text.colors=false ./... || rc=1
+  fi
+  if has_stack ts; then fallow_audit complexity health || rc=1; fi
+  if has_stack csharp; then
+    split "$GATE_CS_BUILD"
+    "$here/introduced" complexity --match "warning ($GATE_CS_COMPLEXITY_IDS):" -- "${words[@]}" || rc=1
+  fi
+  if has_stack java; then
+    "$here/introduced" complexity --match "($GATE_JAVA_COMPLEXITY_RULES):" -- pmd check --dir "${src[@]}" \
+      --rulesets .gates/pmd-ruleset.xml --format text --no-cache --no-progress || rc=1
+  fi
+  if [ -n "$GATE_COMPLEXITY_CMD" ]; then
+    split "$GATE_COMPLEXITY_CMD"
+    "$here/introduced" complexity -- "${words[@]}" || rc=1
+  fi
+  return "$rc"
+}
+
+gate_dead() {
+  local rc=0 words paths
+  if has_stack python; then
+    split "$GATE_PY_DEAD_PATHS"; paths=("${words[@]}")
+    split "$GATE_PY_DEAD_ARGS"
+    "$here/introduced" dead -- vulture "${paths[@]}" "${words[@]}" || rc=1
+  fi
+  if has_stack go; then
+    "$here/introduced" dead -- golangci-lint run --config .gates/golangci.yml --enable-only "$GATE_GO_DEAD_LINTERS" \
+      --output.text.print-issued-lines=false --output.text.colors=false ./... || rc=1
+  fi
+  if has_stack ts; then fallow_audit dead dead-code || rc=1; fi
+  if has_stack csharp; then
+    split "$GATE_CS_BUILD"
+    "$here/introduced" dead --match "warning ($GATE_CS_DEAD_IDS):" -- "${words[@]}" || rc=1
+  fi
+  if has_stack java; then
+    "$here/introduced" dead --match "($GATE_JAVA_DEAD_RULES):" -- pmd check --dir "${src[@]}" \
+      --rulesets .gates/pmd-ruleset.xml --format text --no-cache --no-progress || rc=1
+  fi
+  if [ -n "$GATE_DEAD_CMD" ]; then
+    split "$GATE_DEAD_CMD"
+    "$here/introduced" dead -- "${words[@]}" || rc=1
+  fi
+  return "$rc"
+}
+
+# A suppression comment switches a gate off for one place, so a new one needs a
+# human: its exact line has to be listed in .gates/suppressions-approved.
+gate_suppressions() {
+  local markers hits
+  markers='jscpd:ignore-(start|end)|fallow-ignore|#[[:space:]]*noqa|//[[:space:]]*nolint|#pragma[[:space:]]+warning[[:space:]]+disable|SuppressMessage|@SuppressWarnings|NOPMD|CPD-OFF'
+  if [ -f .gates/suppression-markers ]; then
+    markers=$(grep -Ev '^[[:space:]]*(#|$)' .gates/suppression-markers | paste -sd'|' -)
+  fi
+  [ -n "$markers" ] || return 0
+  hits=$(added_lines | grep -E -- "$markers" | awk -F'\t' -v approved=.gates/suppressions-approved '
+      function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+      BEGIN { while ((getline line < approved) > 0) ok[trim(line)] = 1 }
+      { text = $0; sub(/^[^\t]*\t[^\t]*\t/, "", text); text = trim(text)
+        if (!(($1 ": " text) in ok)) print "  " $1 ":" $2 ": " text }')
+  [ -z "$hits" ] && return 0
+  echo "gate suppressions: new suppression comment(s) since $short. Fix the finding instead."
+  echo "$hits"
+  echo "  A human can approve one by adding '<path>: <the line>' to .gates/suppressions-approved."
+  return 1
+}
+
+# One home per kind of helper: a new file whose name says "helper" has to live
+# in a directory listed in .gates/helper-dirs, where the existing ones are found first.
+gate_helpers() {
+  local file dir bad="" dirs
+  if [ ! -f .gates/helper-dirs ]; then
+    echo "gate helpers: .gates/helper-dirs not found, skipped" >&2
+    return 0
+  fi
+  dirs=$(grep -Ev '^[[:space:]]*(#|$)' .gates/helper-dirs)
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    grep -Eiq -- "$GATE_HELPER_NAMES" <<<"${file##*/}" || continue
+    while IFS= read -r dir; do
+      [ -n "$dir" ] && [[ $file == "${dir%/}"/* ]] && continue 2
+    done <<<"$dirs"
+    bad+="  $file"$'\n'
+  done < <(gate_added "$base" | grep -Ev -- "$GATE_SKIP_PATHS")
+  [ -z "$bad" ] && return 0
+  echo "gate helpers: new helper file(s) outside the agreed directories since $short."
+  printf '%s' "$bad"
+  echo "  Extend an existing helper, or put the file under one of: $(paste -sd' ' - <<<"$dirs")"
+  return 1
+}
+
+# Advisory. Function names the change adds, and where the same name is already
+# defined: the cheapest way for a reviewer to spot a second copy of a helper.
+report_symbols() {
+  local path line text name same
+  echo "New function names since $short:"
+  added_lines | while IFS=$'\t' read -r path line text; do
+    case "$path" in
+      *.py) name=$(sed -nE 's/^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+([A-Za-z_][A-Za-z0-9_]*).*/\2/p' <<<"$text") ;;
+      *.go) name=$(sed -nE 's/^func[[:space:]]+(\([^)]*\)[[:space:]]*)?([A-Za-z_][A-Za-z0-9_]*).*/\2/p' <<<"$text") ;;
+      *.ts|*.tsx|*.js|*.jsx|*.mjs)
+        name=$(sed -nE -e 's/^[[:space:]]*(export[[:space:]]+)?(default[[:space:]]+)?(async[[:space:]]+)?function\*?[[:space:]]+([A-Za-z_$][A-Za-z0-9_$]*).*/\4/p' \
+          -e 's/^[[:space:]]*(export[[:space:]]+)?(const|let|var)[[:space:]]+([A-Za-z_$][A-Za-z0-9_$]*)[[:space:]]*=[[:space:]]*(async[[:space:]]*)?(\(|function).*/\3/p' <<<"$text" | head -n 1) ;;
+      *.cs|*.java)
+        name=$(sed -nE 's/^[[:space:]]*((public|private|protected|internal|static|final|abstract|virtual|override|async|sealed|synchronized)[[:space:]]+)+[A-Za-z_][A-Za-z0-9_<>,.?]*(\[\])?[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*\(.*/\4/p' <<<"$text") ;;
+      *) name="" ;;
+    esac
+    [ -n "$name" ] || continue
+    same=$(grep -rnE -- "(^|[^A-Za-z0-9_])${name}[[:space:]]*(\(|=|<)" "${src[@]}" 2>/dev/null \
+      | grep -E -- "(def|func|function|const|let|var|public|private|protected|internal|static)[[:space:]]" \
+      | grep -v -- "^$path:$line:" | cut -d: -f1,2 | head -n 3 | paste -sd' ' -)
+    printf '  %-28s %s:%s%s\n' "$name" "$path" "$line" "${same:+   same name at: $same}"
+  done
+}
+
+report_similar() {
+  local out
+  command -v jscpd >/dev/null 2>&1 || return 0
+  out=$(jscpd_new --similarity="$GATE_SIMILARITY" --kind ast)
+  echo "Structurally similar functions introduced since $short (advisory):"
+  grep -E -A2 '^Clone found' <<<"$out" | grep -v '^--$' || echo "  none"
+}
+
+run_gates() {
+  local gate failed=""
+  for gate in "$@"; do
+    case "$gate" in
+      dup|complexity|dead|suppressions|helpers) "gate_$gate" || failed+=" $gate" ;;
+      *) echo "gates: unknown gate '$gate'" >&2; failed+=" $gate" ;;
+    esac
+  done
+  [ -z "$failed" ] && return 0
+  echo "gates failed:$failed"
+  return 1
+}
+
+case "${1:-fast}" in
+  fast)   split "$GATE_FAST"; run_gates "${words[@]}" ;;
+  all)    run_gates dup complexity dead suppressions helpers ;;
+  report) report_symbols; report_similar; exit 0 ;;
+  symbols) report_symbols ;;
+  similar) report_similar ;;
+  dup|complexity|dead|suppressions|helpers) "gate_$1" ;;
+  *) echo "usage: tools/gates/run [fast|all|report|dup|complexity|dead|suppressions|helpers|symbols|similar]" >&2; exit 64 ;;
+esac

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Where fixes and changes cluster: files ranked by the number of fix commits
+# that touched them, then by all commits. Input for the retro, not a gate.
+# usage: tools/hotspots [since] [top]      e.g. tools/hotspots "3 months ago" 15
+# env: HOTSPOT_FIX, a case-insensitive pattern for the subject of a fix commit
+set -euo pipefail
+
+since=${1:-6 months ago}
+top=${2:-20}
+fix=${HOTSPOT_FIX:-^(fix|bug|hotfix|revert)}
+
+cd "$(git rev-parse --show-toplevel)"
+tab=$(printf '\t')
+rows=$(git log --since="$since" --no-merges --name-only --format='@%s' \
+  | FIX=$fix awk '
+      /^@/ { is_fix = (tolower(substr($0, 2)) ~ tolower(ENVIRON["FIX"])); next }
+      NF   { changes[$0]++; if (is_fix) fixes[$0]++ }
+      END  { for (file in changes) printf "%d\t%d\t%s\n", fixes[file] + 0, changes[file], file }' \
+  | sort -t "$tab" -k1,1nr -k2,2nr -k3,3)
+
+printf 'fixes\tchanges\tfile (since %s)\n' "$since"
+shown=0
+while IFS=$tab read -r fixes changes file; do
+  [ -n "$file" ] && [ -e "$file" ] || continue
+  printf '%s\t%s\t%s\n' "$fixes" "$changes" "$file"
+  shown=$((shown + 1))
+  [ "$shown" -ge "$top" ] && break
+done <<<"$rows"
+exit 0

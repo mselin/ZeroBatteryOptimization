@@ -1,0 +1,7 @@
+{
+  "minTokens": 50,
+  "minLines": 5,
+  "ignoreIdentifiers": true,
+  "ignoreLiterals": true,
+  "ignore": ["**/generated/**", "**/migrations/**", "**/*.min.*"]
+}

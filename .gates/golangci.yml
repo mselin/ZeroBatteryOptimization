@@ -1,0 +1,21 @@
+# golangci-lint settings for tools/gates/run only. The project's own lint
+# configuration stays in .golangci.yml; the gates never read it.
+version: "2"
+run:
+  # Paths relative to go.mod, so findings at the base commit and at the change line up.
+  relative-path-mode: gomod
+issues:
+  # Report every finding: 0 lifts golangci-lint's default caps (50 per linter,
+  # 3 with the same text), which would hide findings from the comparison.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # Keep two findings on one line (a function can be both unused and too complex).
+  uniq-by-line: false
+linters:
+  default: none
+  enable: [unused, gocognit, cyclop]
+  settings:
+    gocognit:
+      min-complexity: 15
+    cyclop:
+      max-complexity: 20

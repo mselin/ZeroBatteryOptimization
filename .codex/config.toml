@@ -1,0 +1,34 @@
+# Codex permission profiles for the kit's roles. The OS sandbox enforces them
+# for every command Codex runs, so they also hold against scripts and shell tricks.
+# Loaded only when the project is trusted. Do not pass --sandbox: that switches
+# Codex to its older sandbox settings and these profiles are ignored.
+
+# Interactive sessions. tools/ticket selects a role profile per run.
+default_permissions = ":workspace"
+
+[permissions.test-author]
+description = "Writes tests only."
+extends = ":read-only"
+
+[permissions.test-author.filesystem]
+":tmpdir" = "write"
+":slash_tmp" = "write"
+
+[permissions.test-author.filesystem.":workspace_roots"]
+"tests" = "write"
+
+[permissions.implementer]
+description = "Writes code. The oracle and the guardrails stay read-only."
+extends = ":workspace"
+
+[permissions.implementer.filesystem.":workspace_roots"]
+"tests/acceptance" = "read"
+"specs" = "read"
+"tools" = "read"
+".gates" = "read"
+"Makefile" = "read"
+".claude" = "read"
+".forgejo" = "read"
+".github" = "read"
+
+# The reviewer uses the built-in ":read-only" profile.

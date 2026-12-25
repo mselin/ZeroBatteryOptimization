@@ -1,0 +1,4 @@
+# Directories where helper and utility files may be created, one per line.
+# A new file named *util* or *helper* anywhere else fails the helpers gate.
+src/util/
+tests/support/
