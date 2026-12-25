@@ -11,15 +11,11 @@
 namespace screen {
 namespace {
 
+// The list takes this much of the width, in pixels; the panel has the rest.
 constexpr int kListWidth = 150;
+// The two rows below the sets.
 constexpr int kRestoreRow = static_cast<int>(model::kSetCount);
 constexpr int kBootRow = kRestoreRow + 1;
-
-// One line for the confirmation dialogs, so nobody is surprised after a reboot.
-const char* boot_note(const model::PowerModel& model) {
-    return model.autostart() == model::Autostart::On ? "\nKept after restart (B changes this)."
-                                                     : "\nLasts until restart (B changes this).";
-}
 
 } // namespace
 
@@ -29,6 +25,16 @@ SetsScreen::SetsScreen(viewmodel::BaseViewModel& view_model,
     : BaseScreen(view_model, power, assets) {
     init();
 }
+
+namespace {
+
+// One line for the confirmation dialogs, so nobody is surprised after a reboot.
+const char* boot_note(const model::PowerModel& model) {
+    return model.autostart() == model::Autostart::On ? "\nKept after restart (B changes this)."
+                                                     : "\nLasts until restart (B changes this).";
+}
+
+} // namespace
 
 void SetsScreen::request_set(viewmodel::PowerViewModel& power, std::size_t index) {
     if (power.changing(model::kAllItems)) {
@@ -125,6 +131,10 @@ void SetsScreen::build_content(lv_obj_t* content) {
     hint_ = make_hint(content);
 }
 
+// Two parts. First the list: every row again, with the cursor's frame and what
+// the row says about its set, about restoring or about the boot option. Then
+// the panel and the hint line for the row under the cursor, which is one of
+// three kinds: restore, boot, or a set.
 void SetsScreen::refresh() {
     const auto palette = colors();
     auto& model = power().model();
