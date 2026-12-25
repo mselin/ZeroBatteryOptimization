@@ -2,7 +2,9 @@
 #   pip install --require-hashes --only-binary :all: -r <this file>
 # so pip refuses any file whose SHA-256 is not listed here.
 # Hashes are those of the x86-64 glibc Linux wheel on PyPI (the CI runner).
-# To update: change the version, then replace the hash with the "SHA256"
-# value shown for that wheel under "Download files" on the PyPI project page.
+# Dependabot proposes updates (.github/dependabot.yml) and then lists the
+# hashes of every file of the new version. To update by hand: change the
+# version and take the "SHA256" values from "Download files" on the PyPI page.
+# The file name contains "requirements" so that syft lists it in the SBOM.
 clang-format==22.1.8 \
     --hash=sha256:b00cff6bfd1f1686f073a4fdf1cb937dbd58bf7510c659477805c03afdea0816
