@@ -23,41 +23,19 @@ extern char** environ;
 namespace platform {
 namespace {
 
+// Both programs are named by their full path, so PATH decides nothing. The
+// helper's path is the one the sudoers rule allows (packaging/sudoers).
 constexpr const char* kInstalledHelper = "/usr/libexec/zero-battery-opt/zbo-helper";
 constexpr const char* kSudo = "/usr/bin/sudo";
+
+// The limits of one run: how much of its output is kept, how long it may take,
+// how often the wait looks up to see whether the app is closing, and how long
+// a helper that was given up gets to end (kReapTries times kReapStepMs).
 constexpr std::size_t kMaxOutput = 16 * 1024;
 constexpr int kTimeoutMs = 120 * 1000;
 constexpr int kPollStepMs = 250;
 constexpr int kReapTries = 20;
 constexpr int kReapStepMs = 100;
-
-std::vector<std::string> child_environment() {
-    std::vector<std::string> env = {
-        "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
-        "LANG=C",
-        "LC_ALL=C",
-    };
-#if USE_DESKTOP
-    // The simulator talks to tools/mock-helper, which keeps its state where
-    // the ZBO_* variables point.
-    for (char** entry = environ; entry && *entry; ++entry) {
-        if (std::strncmp(*entry, "ZBO_", 4) == 0) {
-            env.emplace_back(*entry);
-        }
-    }
-#endif
-    return env;
-}
-
-std::vector<char*> to_argv(std::vector<std::string>& strings) {
-    std::vector<char*> pointers;
-    pointers.reserve(strings.size() + 1);
-    for (auto& value : strings) {
-        pointers.push_back(value.data());
-    }
-    pointers.push_back(nullptr);
-    return pointers;
-}
 
 } // namespace
 
@@ -125,11 +103,46 @@ void HelperClient::worker_loop() {
     }
 }
 
+namespace {
+
+// On the device the helper gets a small environment of fixed values and
+// nothing of the app's own, so no variable of the user's session reaches a
+// program that may run as root.
+std::vector<std::string> child_environment() {
+    std::vector<std::string> env = {
+        "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG=C",
+        "LC_ALL=C",
+    };
+#if USE_DESKTOP
+    // The simulator talks to tools/mock-helper, which keeps its state where
+    // the ZBO_* variables point.
+    for (char** entry = environ; entry && *entry; ++entry) {
+        if (std::strncmp(*entry, "ZBO_", 4) == 0) {
+            env.emplace_back(*entry);
+        }
+    }
+#endif
+    return env;
+}
+
+// execve() wants arrays of pointers that end with a null pointer. The pointers
+// are into `strings`, which has to outlive them.
+std::vector<char*> to_argv(std::vector<std::string>& strings) {
+    std::vector<char*> pointers;
+    pointers.reserve(strings.size() + 1);
+    for (auto& value : strings) {
+        pointers.push_back(value.data());
+    }
+    pointers.push_back(nullptr);
+    return pointers;
+}
+
 // Called in the child between fork() and execve(): the helper, which may run
 // as root, gets stdin, stdout and stderr and nothing else. Descriptors that
 // LVGL, SDL or a library opened without O_CLOEXEC (framebuffer, input
 // devices, sockets) stay with the app. Only raw system calls are made here.
-static void close_inherited_descriptors(int limit) {
+void close_inherited_descriptors(int limit) {
 #ifdef SYS_close_range
     if (syscall(SYS_close_range, 3U, ~0U, 0U) == 0) {
         return;
@@ -140,6 +153,20 @@ static void close_inherited_descriptors(int limit) {
     }
 }
 
+} // namespace
+
+// One run, from start to result, on the worker thread. In this order:
+//
+//   1. Collect helpers that an earlier run gave up and that have ended since.
+//   2. Build the command line and the environment. Everything the child needs
+//      is ready before fork(), because the app has threads, and after fork()
+//      in such a process only async-signal-safe calls are allowed.
+//   3. fork() and execve(), with a pipe that carries the child's stdout and
+//      stderr back.
+//   4. Read the pipe until the child closes it, the time is up or the app is
+//      closing, in short waits so that the last of these is noticed soon.
+//   5. Collect the child. One that was given up is sent SIGTERM and gets a
+//      short while to end; if it does not, it goes on the list for step 1.
 HelperResult HelperClient::run(const Request& request) {
     // Collect helpers that outlived an earlier timeout.
     abandoned_.erase(std::remove_if(abandoned_.begin(),

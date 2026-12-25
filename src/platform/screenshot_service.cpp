@@ -61,6 +61,8 @@ FILE* create_new_file(const std::filesystem::path& path) {
 #endif
 }
 
+// The local time down to the millisecond, so two screenshots in the same
+// second get names of their own and sort in the order they were taken.
 std::string timestamp_filename() {
     const auto now = std::chrono::system_clock::now();
     const auto timestamp = std::chrono::system_clock::to_time_t(now);
@@ -89,6 +91,12 @@ std::string timestamp_filename() {
     return buffer;
 }
 
+// Encodes the snapshot with libpng, one row at a time. LVGL keeps a pixel as
+// blue, green, red, alpha and PNG wants red first, so each row is copied into
+// a buffer with the two swapped. libpng reports an error by jumping back to
+// the setjmp() below, which is why everything it needs released is released
+// there too.
+//
 // `created` tells the caller whether this call created the file at `path`, so
 // that a failed run only removes its own file.
 bool write_png(const std::filesystem::path& path,

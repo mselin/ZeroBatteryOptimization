@@ -14,6 +14,7 @@
 namespace platform {
 namespace {
 
+// Where /sys and /proc are looked for. On the device that is the real ones.
 std::string root_prefix() {
 #if USE_DESKTOP
     // Lets the simulator show a fake device tree (see tools/run-simulator.sh).
@@ -24,6 +25,8 @@ std::string root_prefix() {
     return {};
 }
 
+// The first line of a file, without the line end. Most of these files hold
+// one value on one line. `value` is left alone when the file cannot be read.
 bool read_line(const std::filesystem::path& path, std::string& value) {
     std::ifstream file(path);
     if (!file || !std::getline(file, value)) {
@@ -35,6 +38,8 @@ bool read_line(const std::filesystem::path& path, std::string& value) {
     return true;
 }
 
+// A file that holds one number. Text that does not start with a number, and
+// "inf" or "nan", count as not readable and leave `value` alone.
 bool read_number(const std::filesystem::path& path, double& value) {
     std::string text;
     if (!read_line(path, text) || text.empty()) {
@@ -49,6 +54,20 @@ bool read_number(const std::filesystem::path& path, double& value) {
     return true;
 }
 
+// Fills the battery fields from the first power supply of type "Battery".
+//
+// The kernel reports in millionths: voltage_now in uV, current_now in uA,
+// power_now in uW, charge_now in uAh and energy_now in uWh. Some fuel gauges
+// offer the current and charge files and others the power and energy ones,
+// so each figure is taken from the first file that is there:
+//
+//   current  = current_now, or else power_now / voltage
+//   runtime  = charge_now / current, or else energy_now / voltage / current
+//
+// The sign of the current differs between drivers, so only its size is kept
+// and `status` says which way it flows. A runtime is worked out only while
+// the battery is what feeds the device and the current is above 1 mA; below
+// that the division gives a figure with no meaning.
 void read_battery(const std::string& root, PowerSample& sample) {
     std::error_code error;
     const std::filesystem::path base = root + "/sys/class/power_supply";
@@ -92,6 +111,17 @@ void read_battery(const std::string& root, PowerSample& sample) {
     }
 }
 
+// How often the USB controller has interrupted the CPUs since boot, from
+// /proc/interrupts. A line there is the interrupt's number, one count for each
+// CPU, and then text that names the driver, for example:
+//
+//    45:   120034   98211   GICv2  105 Level  dwc2_hsotg:usb1
+//
+// The controller is dwc2 or dwc_otg, depending on the kernel's driver, and
+// can have more than one line; all of them are added up. Returns -1 when no
+// line names it. The count matters because the powered USB hub keeps the
+// controller interrupting thousands of times a second, so its rate shows
+// whether the hub is on (see kHubIrqThreshold in power_viewmodel.h).
 long long read_usb_interrupts(const std::string& root) {
     std::ifstream file(root + "/proc/interrupts");
     if (!file) {
