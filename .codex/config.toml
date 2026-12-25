@@ -21,14 +21,18 @@ extends = ":read-only"
 description = "Writes code. The oracle and the guardrails stay read-only."
 extends = ":workspace"
 
+# The oracle, then the guardrails: the same paths as .blast-radius-critical and
+# the ask rules in .claude/settings.json. Keep the three lists in step.
 [permissions.implementer.filesystem.":workspace_roots"]
 "tests/acceptance" = "read"
 "specs" = "read"
-"tools" = "read"
-".gates" = "read"
-"Makefile" = "read"
+"AGENTS.md" = "read"
+"CLAUDE.md" = "read"
 ".claude" = "read"
-".forgejo" = "read"
+".gates" = "read"
 ".github" = "read"
+"tools" = "read"
+"Makefile" = "read"
+".blast-radius-critical" = "read"
 
 # The reviewer uses the built-in ":read-only" profile.

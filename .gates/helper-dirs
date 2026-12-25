@@ -1,4 +1,6 @@
-# Directories where helper and utility files may be created, one per line.
-# A new file named *util* or *helper* anywhere else fails the helpers gate.
+# Directories where utility files may be created, one per line.
+# A new file with "util" in its name anywhere else fails the helpers gate
+# (GATE_HELPER_NAMES in gates.conf). Neither directory exists yet: they say
+# where the first such file goes, so that the second one is found beside it.
 src/util/
 tests/support/

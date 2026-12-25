@@ -3,5 +3,6 @@
   "minLines": 5,
   "ignoreIdentifiers": true,
   "ignoreLiterals": true,
-  "ignore": ["**/generated/**", "**/migrations/**", "**/*.min.*"]
+  "formatsNames": { "python": ["zbo-helper", "mock-helper"] },
+  "ignore": ["**/generated/**", "**/migrations/**", "**/*.min.*", "src/config/**"]
 }

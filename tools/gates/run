@@ -66,16 +66,17 @@ added_lines() {
 
 # New clones only. The baseline is the clone list of the base commit, built once
 # per commit from an extracted copy (jscpd's own --baseline-from-ref needs to
-# write under .git, which a sandboxed agent cannot).
+# write under .git, which a sandboxed agent cannot). Extra arguments change what
+# counts as a clone, so the baseline is built with them too and kept apart.
 jscpd_new() {
   local baseline tree dir
-  baseline=$cache/jscpd-$(gate_key "$base" "$GATE_SRC").json
+  baseline=$cache/jscpd-$(gate_key "$base" "$GATE_SRC $*").json
   if [ ! -f "$baseline" ]; then
     tree=$GATE_RUN_TMP/base
     if ! mkdir -p "$cache" || ! gate_base_tree "$base" "$tree"; then echo "cannot read $base"; return 64; fi
     for dir in "${src[@]}"; do mkdir -p "$tree/$dir"; done
     (cd "$tree" && jscpd "${src[@]}" --config .gates/jscpd.json --baseline "$baseline.tmp" --update-baseline \
-      --reporters silent --no-tips) >/dev/null 2>&1 || { echo "jscpd could not scan the base commit"; return 64; }
+      --reporters silent --no-tips "$@") >/dev/null 2>&1 || { echo "jscpd could not scan the base commit"; return 64; }
     mv "$baseline.tmp" "$baseline"
     rm -rf "$tree"
   fi

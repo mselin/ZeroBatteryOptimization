@@ -1,0 +1,24 @@
+# What counts as a suppression comment, one extended regular expression per line.
+# The suppressions gate fails on a new line that matches one, unless a person
+# has added that line to .gates/suppressions-approved.
+#
+# This file replaces the gates' built-in list, so the first lines repeat it.
+# A line that starts with # is a comment here, so a marker that starts with one
+# is written with [#].
+jscpd:ignore-(start|end)
+fallow-ignore
+[#][[:space:]]*noqa
+//[[:space:]]*nolint
+[#]pragma[[:space:]]+warning[[:space:]]+disable
+SuppressMessage
+@SuppressWarnings
+NOPMD
+CPD-OFF
+# The ways to silence this project's own analyzers (.gates/analyze) and compilers:
+# cppcheck, lizard, clang-tidy, shellcheck, type checkers, GCC and Clang.
+cppcheck-suppress
+[#]lizard forgives
+NOLINT
+shellcheck[[:space:]]+disable
+type:[[:space:]]*ignore
+[#]pragma[[:space:]]+(GCC|clang)[[:space:]]+diagnostic[[:space:]]+ignored

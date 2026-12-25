@@ -21,7 +21,7 @@ rows=$(git log --since="$since" --no-merges --name-only --format='@%s' \
 printf 'fixes\tchanges\tfile (since %s)\n' "$since"
 shown=0
 while IFS=$tab read -r fixes changes file; do
-  [ -n "$file" ] && [ -e "$file" ] || continue
+  if [ -z "$file" ] || [ ! -e "$file" ]; then continue; fi
   printf '%s\t%s\t%s\n' "$fixes" "$changes" "$file"
   shown=$((shown + 1))
   [ "$shown" -ge "$top" ] && break

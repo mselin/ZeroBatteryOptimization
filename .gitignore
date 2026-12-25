@@ -74,6 +74,8 @@ compile_commands.json
 CTestTestfile.cmake
 Testing/
 Makefile
+# The root Makefile is written by hand: it holds the project's checks.
+!/Makefile
 CMakeScripts/
 CPackConfig.cmake
 CPackSourceConfig.cmake
@@ -155,3 +157,6 @@ wiki
 # Python
 __pycache__/
 *.pyc
+
+# Analyzers for the gates, installed by `make gates-tools`
+node_modules/

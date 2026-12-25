@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 mselin
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The quick check for one file, by its kind: `make lint-file FILE=path`, which a hook runs after
+# each edit. It answers one question, "does this file still parse?", in well under a second.
+#
+# Only checks that need nothing downloaded and nothing built. That leaves C++ out on purpose: one
+# source file cannot be judged without the build, and CI checks the format of changed lines with a
+# pinned clang-format that a session may not have. A kind with no check here passes.
+#
+# The kinds, in the order they are tried: the sudoers rule, then files known by their suffix, then
+# files known only by their first line (the root helper and its stand-in have no suffix).
+# usage: tools/lint-file <path>
+set -euo pipefail
+
+file=${1:?usage: tools/lint-file <path>}
+[ -f "$file" ] || exit 0
+have() { command -v "$1" >/dev/null 2>&1; }
+
+python_source() {
+  # Parsed, not run and not imported: the root helper must never start from a lint.
+  python3 - "$file" <<'PY'
+import ast, sys
+try:
+    ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+except SyntaxError as e:
+    sys.exit(f"{e.filename}:{e.lineno}: {e.msg}")
+PY
+}
+
+shell_script() {
+  # $1 is the shell the script names: sh for the maintainer scripts, which run under dash on the device.
+  "$1" -n "$file"
+  # -x and -P: a hook's `source=tools/hooks/lib.sh` is followed from the repository root.
+  if have shellcheck; then shellcheck -x -P "$(cd "$(dirname "$0")/.." && pwd)" "$file"; fi
+}
+
+by_first_line() {
+  local first=
+  IFS= read -r -n 80 first <"$file" || true
+  if [[ $first =~ ^'#!'.*[/\ ]python[0-9.]*(\ |$) ]]; then python_source
+  elif [[ $first =~ ^'#!'.*[/\ ]bash(\ |$) ]]; then shell_script bash
+  elif [[ $first =~ ^'#!'.*[/\ ]sh(\ |$) ]]; then shell_script sh
+  fi
+}
+
+case "$file" in
+  packaging/sudoers|*/packaging/sudoers)
+    # A rule that does not parse can lock sudo on the device.
+    if have visudo; then visudo -cf "$file" >/dev/null; fi
+    ;;
+  *.py)
+    python_source
+    ;;
+  *.json)
+    python3 - "$file" <<'PY'
+import json, sys
+try:
+    json.load(open(sys.argv[1], encoding="utf-8"))
+except ValueError as e:
+    sys.exit(f"{sys.argv[1]}: {e}")
+PY
+    ;;
+  *.toml)
+    python3 - "$file" <<'PY'
+import sys, tomllib
+try:
+    tomllib.load(open(sys.argv[1], "rb"))
+except ValueError as e:
+    sys.exit(f"{sys.argv[1]}: {e}")
+PY
+    ;;
+  *)
+    by_first_line
+    ;;
+esac

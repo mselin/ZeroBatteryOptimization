@@ -1,0 +1,25 @@
+# Paths whose change makes tools/blast-radius print "high", one extended regular
+# expression per line. CI shows the label on a pull request, and AGENTS.md says
+# what follows from it.
+#
+# The guardrails: what tells agents how to work here, and what checks them.
+# The same paths as the ask rules in .claude/settings.json and the implementer
+# profile in .codex/config.toml. Keep the three lists in step.
+^AGENTS\.md$
+^CLAUDE\.md$
+^\.claude/
+^\.codex/
+^\.gates/
+^\.github/
+^tools/
+^Makefile$
+^\.blast-radius-critical$
+# The oracle: specs and the acceptance tests that stand for them.
+^specs/
+^tests/acceptance/
+# What runs as root on the device, and what puts it there: the root helper, the
+# sudoers rule, the maintainer scripts and the boot unit. A mistake here can
+# leave a device that does not start, so such a change is tried in the
+# simulator before release. These are not guardrails, so no ask rule covers them.
+^helper/
+^packaging/
