@@ -12,8 +12,16 @@
 #include "tweaks_screen.h"
 
 namespace app {
+
+ScreenManager::ScreenManager(viewmodel::BaseViewModel& view_model,
+                             viewmodel::PowerViewModel& power,
+                             AssetManager& assets)
+    : view_model_(view_model), power_(power), assets_(assets) {
+}
+
 namespace {
 
+// What LVGL calls on its next round to make the switch.
 void flush_requested_page_async(void* user_data) {
     auto* manager = static_cast<ScreenManager*>(user_data);
     if (manager) {
@@ -21,6 +29,18 @@ void flush_requested_page_async(void* user_data) {
     }
 }
 
+} // namespace
+
+ScreenManager::~ScreenManager() {
+    lv_async_call_cancel(flush_requested_page_async, this);
+    if (page_observer_) {
+        lv_observer_remove(page_observer_);
+    }
+}
+
+namespace {
+
+// Passes a change of the current page on as a request.
 void current_page_observer(lv_observer_t* observer, lv_subject_t* subject) {
     auto* manager = static_cast<ScreenManager*>(lv_observer_get_user_data(observer));
     if (manager) {
@@ -29,18 +49,6 @@ void current_page_observer(lv_observer_t* observer, lv_subject_t* subject) {
 }
 
 } // namespace
-
-ScreenManager::ScreenManager(viewmodel::BaseViewModel& view_model,
-                             viewmodel::PowerViewModel& power,
-                             AssetManager& assets)
-    : view_model_(view_model), power_(power), assets_(assets) {}
-
-ScreenManager::~ScreenManager() {
-    lv_async_call_cancel(flush_requested_page_async, this);
-    if (page_observer_) {
-        lv_observer_remove(page_observer_);
-    }
-}
 
 void ScreenManager::start() {
     if (page_observer_) {
