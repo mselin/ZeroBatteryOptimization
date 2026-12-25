@@ -1,0 +1,5 @@
+# vulture settings for the dead-code gate. The gate passes this file with
+# --config, so [tool.vulture] in pyproject.toml cannot hide findings from it.
+# Entry points that only a framework calls go in ignore_names or ignore_decorators.
+[tool.vulture]
+min_confidence = 60

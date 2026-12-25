@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 mselin
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The analyzers behind the complexity and dead-code gates, for both of this
+# project's languages. tools/gates/introduced runs this file twice, at the base
+# commit and at the change, and fails on a finding that only the change has.
+# So all it has to do is print one "path:line: finding" line per finding.
+#
+# usage: bash .gates/analyze complexity|dead      (from the repository root)
+#
+# It lives in .gates/ because the gates lay that directory over the base commit:
+# the base is then judged by the same rules as the change.
+set -u
+
+# The Python that ships or guards the package: the tests, and every Python file
+# directly under helper/ and tools/. Some of those have no .py suffix (the root
+# helper for one), and the analyzers skip such a file unless it is named, so
+# they are found by their first line.
+python_paths() {
+  local file first
+  for file in helper/* tools/*; do
+    [ -f "$file" ] || continue
+    first=
+    IFS= read -r -n 80 first <"$file" || true
+    case "$file:$first" in
+      *.py:* | *:'#!'*python*) printf '%s\n' "$file" ;;
+    esac
+  done
+  if [ -d tests ]; then echo tests; fi
+}
+
+# The app and its unit test. src/config is LVGL's configuration, not our code.
+CXX_PATHS=(src tests)
+CXX_SKIP=src/config
+
+PYTHON_MAX_COMPLEXITY=10   # McCabe, ruff's C901
+CXX_MAX_COMPLEXITY=15      # cyclomatic, lizard's CCN
+
+# The gates ignore how a command exits, so a missing analyzer has to show up as
+# a finding. It is printed only in the repository itself (the base commit is
+# read from an archive, without .git), which makes it new and fails the gate.
+need() {
+  command -v "$1" >/dev/null 2>&1 && return 0
+  if [ -e .git ]; then
+    echo ".gates/analyze:1: $1 not found. Install it (make gates-tools), or the gate cannot judge this change."
+  fi
+  return 1
+}
+
+# Only paths that exist: the base commit may be older than one of them.
+existing() {
+  local path
+  for path in "$@"; do
+    if [ -e "$path" ]; then printf '%s\n' "$path"; fi
+  done
+}
+cxx_paths() { existing "${CXX_PATHS[@]}"; }
+
+complexity() {
+  local paths
+  mapfile -t paths < <(python_paths)
+  if need ruff && [ ${#paths[@]} -gt 0 ]; then
+    ruff check --isolated --no-cache --output-format concise --select C901 \
+      --config "lint.mccabe.max-complexity = $PYTHON_MAX_COMPLEXITY" "${paths[@]}"
+  fi
+  mapfile -t paths < <(cxx_paths)
+  if need lizard && [ ${#paths[@]} -gt 0 ]; then
+    # lizard's own warning also gives the length and the token count, which
+    # change with every edit. Keep the name and the complexity: an old finding
+    # then counts as new only when the function has become more or less complex.
+    lizard --languages cpp --CCN "$CXX_MAX_COMPLEXITY" --warnings_only --exclude "$CXX_SKIP/*" "${paths[@]}" |
+      sed -nE "s/^([^:]+:[0-9]+): warning: (.+) has [0-9]+ NLOC, ([0-9]+) CCN, .*/\1: \2 is too complex (\3 > $CXX_MAX_COMPLEXITY)/p" |
+      awk -v max="$CXX_MAX_COMPLEXITY" '{ n = $0; sub(/.*too complex \(/, "", n); if (n + 0 > max) print }'
+  fi
+}
+
+dead() {
+  local paths
+  mapfile -t paths < <(python_paths)
+  if need vulture && [ ${#paths[@]} -gt 0 ]; then
+    vulture "${paths[@]}" --config .gates/vulture.toml
+  fi
+  mapfile -t paths < <(cxx_paths)
+  if need cppcheck && [ ${#paths[@]} -gt 0 ]; then
+    # Whole-program check: a function that nothing in src/ or tests/ calls.
+    cppcheck --quiet --language=c++ --enable=unusedFunction --inline-suppr \
+      -i "$CXX_SKIP" --template='{file}:{line}: {message}' "${paths[@]}" 2>&1 |
+      grep 'is never used'
+  fi
+}
+
+case "${1:-}" in
+  complexity) complexity ;;
+  dead)       dead ;;
+  *) echo "usage: bash .gates/analyze complexity|dead" >&2; exit 64 ;;
+esac
+exit 0

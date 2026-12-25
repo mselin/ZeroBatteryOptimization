@@ -254,14 +254,14 @@ scans it with [grype](https://github.com/anchore/grype) on every pull request,
 on every push to `main` and once a week. The job fails on a known
 vulnerability of severity high or critical, and a release is not published
 while it fails. The SBOM lists the build inputs kept in this repository: the
-GitHub Actions, the pip tools for CI, and the sources CMake downloads (LVGL,
-fmt and the SDK archive, added by `tools/sbom-add-pinned.py`). It does not
-list Debian packages on the build machine or on the device. Each release
+GitHub Actions, the pip and npm tools for CI, and the sources CMake downloads
+(LVGL, fmt and the SDK archive, added by `tools/sbom-add-pinned.py`). It does
+not list Debian packages on the build machine or on the device. Each release
 carries the SBOM as `zero-battery-opt.cdx.json`.
 
 Dependabot (`.github/dependabot.yml`) proposes updates of the GitHub Actions
-and the pip tools once a week, and only after a release has been public for
-14 days (30 for a new major version). LVGL, fmt and the SDK archive are
+and the pip and npm tools once a week, and only after a release has been
+public for 14 days (30 for a new major version). LVGL, fmt and the SDK archive are
 updated by hand.
 
 ### arm64 package

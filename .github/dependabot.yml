@@ -22,7 +22,8 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
-  # cmake and clang-format for CI, pinned by version and hash.
+  # cmake and clang-format for CI and the analyzers for the gates, pinned by
+  # version and hash.
   - package-ecosystem: pip
     directory: /.github/requirements
     schedule:
@@ -35,3 +36,12 @@ updates:
       # is a decision, not a routine update.
       - dependency-name: cmake
         update-types: ["version-update:semver-major"]
+
+  # jscpd, the duplicate finder behind the dup gate, pinned by its lock file.
+  - package-ecosystem: npm
+    directory: /.github/requirements/jscpd
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+      semver-major-days: 30

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Label a change low|medium|high from criticality and reach.
+#   criticality: any changed path matching a regex in .blast-radius-critical is high
+#   reach:       tools/reach (optional, stack-specific) reads changed paths on stdin and
+#                prints the number of files that transitively depend on them
+# usage: tools/blast-radius <base>..<head>
+set -euo pipefail
+
+range=${1:?usage: tools/blast-radius <base>..<head>}
+medium_at=${BLAST_MEDIUM_AT:-3}
+high_at=${BLAST_HIGH_AT:-10}
+
+files=$(git diff --name-only "$range")
+[ -n "$files" ] || { echo low; exit 0; }
+
+if [ -f .blast-radius-critical ] &&
+   grep -Eq -f <(grep -Ev '^[[:space:]]*(#|$)' .blast-radius-critical) <<<"$files"; then
+  echo high
+  exit 0
+fi
+
+reach=0
+[ -x tools/reach ] && reach=$(tools/reach <<<"$files")
+
+if   [ "$reach" -ge "$high_at" ];   then echo high
+elif [ "$reach" -ge "$medium_at" ]; then echo medium
+else echo low
+fi

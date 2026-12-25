@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Run one spec through test-author, then implementer, one fresh session each.
+# The script owns the stage order, the commits and the tamper check, not the model.
+#
+# usage: tools/ticket <spec-id>
+#   AGENT_CLI=claude|codex        CLI for both stages (default claude)
+#   TEST_AUTHOR_CLI, IMPLEMENTER_CLI   per-stage override, e.g. tests on one vendor, code on the other
+#   CODEX_TIMEOUT=45m             wall-clock bound for a Codex stage (Codex has no turn limit flag)
+set -euo pipefail
+
+id=${1:?usage: tools/ticket <spec-id>}
+spec=specs/$id/spec.md
+[ -f "$spec" ] || { echo "no $spec" >&2; exit 64; }
+[ -z "$(git status --porcelain)" ] || { echo "working tree not clean" >&2; exit 65; }
+
+cli_for() {
+  case "$1" in
+    test-author) echo "${TEST_AUTHOR_CLI:-${AGENT_CLI:-claude}}" ;;
+    implementer) echo "${IMPLEMENTER_CLI:-${AGENT_CLI:-claude}}" ;;
+  esac
+}
+
+# The role's instructions: the body of its agent file, after the frontmatter.
+role_prompt() { awk 'f >= 2; /^---$/ { f++ }' ".claude/agents/$1.md"; }
+
+run() { # role max-turns prompt
+  local role=$1 turns=$2 prompt=$3 cli
+  cli=$(cli_for "$role")
+  case "$cli" in
+    claude)
+      # The extra settings make commits and pushes prompt, which a -p run refuses.
+      AGENT_ROLE=$role claude -p --agent "$role" --settings tools/ticket.settings.json \
+        --permission-mode acceptEdits --max-turns "$turns" "$prompt"
+      ;;
+    codex)
+      # The role's permission profile is the boundary: .git is read-only in it, so Codex
+      # cannot commit. No --sandbox flag, which would make Codex ignore the profile.
+      AGENT_ROLE=$role timeout "${CODEX_TIMEOUT:-45m}" codex exec \
+        -c "default_permissions=\"$role\"" -c 'approval_policy="never"' \
+        "$(role_prompt "$role")
+
+$prompt" </dev/null
+      ;;
+    *)
+      echo "unknown agent CLI: $cli" >&2
+      exit 64
+      ;;
+  esac
+}
+
+run test-author 40 "Write the acceptance tests for $spec."
+[ -z "$(git status --porcelain -- . ':!tests')" ] || { echo "test-author changed files outside tests/" >&2; exit 1; }
+[ -n "$(git status --porcelain -- tests)" ] || { echo "test-author wrote no tests" >&2; exit 1; }
+git add tests
+git commit -q -m "test($id): acceptance tests" --trailer "Role: test-author"
+oracle=$(git rev-parse HEAD)
+
+run implementer 80 "Implement $spec. Done means make check-fast passes."
+if ! git diff --quiet "$oracle" -- tests/acceptance specs ||
+   [ -n "$(git status --porcelain -- tests/acceptance specs)" ]; then
+  echo "implementer changed tests/acceptance or specs: discard the run and review the spec" >&2
+  exit 1
+fi
+make --no-print-directory check-fast || { echo "check-fast still failing: revise the spec or the tests, do not loop" >&2; exit 2; }
+git add -A
+git commit -q -m "feat($id): implement spec" --trailer "Role: implementer"
+
+echo "blast radius: $(tools/blast-radius "$oracle~1..HEAD")"

@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 mselin
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for tools/sbom-add-pinned.py against this repository's own pins."""
+"""Tests for tools/sbom-add-pinned.py.
+
+The pins are read from this repository's own CMake files, and the SBOM the
+script adds them to is a small made-up file in a temporary directory.
+"""
 
 import importlib.machinery
 import importlib.util
@@ -16,6 +20,14 @@ loader = importlib.machinery.SourceFileLoader("sbom_add_pinned", SCRIPT)
 spec = importlib.util.spec_from_loader("sbom_add_pinned", loader)
 sbom_add_pinned = importlib.util.module_from_spec(spec)
 loader.exec_module(sbom_add_pinned)
+
+
+def sbom_file(directory, content):
+    """A stand-in for syft's output: a JSON file with the given content."""
+    path = os.path.join(directory, "sbom.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(content, handle)
+    return path
 
 
 class PinnedComponentsTest(unittest.TestCase):
@@ -35,9 +47,7 @@ class PinnedComponentsTest(unittest.TestCase):
 
     def test_components_are_added_once(self):
         with tempfile.TemporaryDirectory() as scratch:
-            path = os.path.join(scratch, "sbom.cdx.json")
-            with open(path, "w", encoding="utf-8") as handle:
-                json.dump({"bomFormat": "CycloneDX", "components": [{"name": "kept"}]}, handle)
+            path = sbom_file(scratch, {"bomFormat": "CycloneDX", "components": [{"name": "kept"}]})
             for _ in range(2):
                 sbom_add_pinned.main(["sbom-add-pinned.py", path, ROOT])
             with open(path, encoding="utf-8") as handle:
@@ -46,9 +56,7 @@ class PinnedComponentsTest(unittest.TestCase):
 
     def test_other_formats_are_refused(self):
         with tempfile.TemporaryDirectory() as scratch:
-            path = os.path.join(scratch, "sbom.spdx.json")
-            with open(path, "w", encoding="utf-8") as handle:
-                json.dump({"spdxVersion": "SPDX-2.3"}, handle)
+            path = sbom_file(scratch, {"spdxVersion": "SPDX-2.3"})
             with self.assertRaises(SystemExit):
                 sbom_add_pinned.main(["sbom-add-pinned.py", path, ROOT])
 

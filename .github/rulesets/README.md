@@ -5,7 +5,7 @@ GitHub does not read these files by itself. Import them once under
 
 | File | Effect |
 | --- | --- |
-| `protect-main.json` | `main` cannot be deleted or force-pushed; changes need a pull request with resolved review threads and green `build`, `package` and `format` checks |
+| `protect-main.json` | `main` cannot be deleted or force-pushed; changes need a pull request with resolved review threads and green `build`, `package`, `format` and `guards` checks |
 | `protect-release-tags.json` | `v*` tags cannot be deleted or moved once created |
 
 Notes:
@@ -18,3 +18,6 @@ Notes:
   renamed there, change it here and in the ruleset too, or pull requests will
   wait for a check that never reports.
 - `integration_id` 15368 is GitHub Actions, so only Actions can satisfy the checks.
+- A check added to `protect-main.json` is required only after the file is imported
+  again, and the import comes after the pull request that adds the job is merged:
+  before that, every other pull request would wait for a check that never reports.

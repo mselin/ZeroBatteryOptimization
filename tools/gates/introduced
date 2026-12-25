@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Fails when a line-oriented analyzer reports a finding at the working tree that
+# it does not report at the base commit. Findings are compared without their line
+# and column numbers, so code that only moved is not new, and a finding whose
+# text changed (a function that grew more complex) is.
+#
+# usage: tools/gates/introduced <label> [--match ERE] -- <command> [args...]
+#   --match  keep only findings that match this pattern (one build, several gates)
+# env: GATE_BASE (see lib.sh), GATE_CACHE (base results, default $TMPDIR/gates-cache)
+set -u
+
+# shellcheck source=tools/gates/lib.sh
+. "$(dirname "$0")/lib.sh"
+
+label=${1:?usage: introduced <label> [--match ERE] -- <command...>}
+shift
+match='.'
+if [ "${1:-}" = "--match" ]; then match=$2; shift 2; fi
+[ "${1:-}" = "--" ] && shift
+[ $# -gt 0 ] || { echo "introduced: no command" >&2; exit 64; }
+
+cd "$(git rev-parse --show-toplevel)" || exit 64
+base=$(gate_base) || exit 64
+
+if ! command -v "$1" >/dev/null 2>&1; then
+  echo "gate $label: $1 not found. Install it, or the gate cannot judge this change." >&2
+  exit 3
+fi
+
+# Findings are the lines that start with "path:line" or "path(line" and match --match.
+findings() {
+  grep -E -- '^[^[:space:]:(]+[:(][0-9]+' "$1" | grep -E -- "$match"
+}
+# "path:12:5: text", "path:12: text" and "path(12,5): text" all become "path: text".
+normalize() {
+  sed -E 's/^([^[:space:]:(]+)[:(][0-9]+([:,][0-9]+)?\)?:?[[:space:]]*/\1: /'
+}
+
+cache=${GATE_CACHE:-${TMPDIR:-/tmp}/gates-cache}
+mkdir -p "$cache" || exit 64
+work=$(mktemp -d) || exit 64
+trap 'rm -rf "$work"' EXIT
+
+key=$(gate_key "$base" "$@")
+base_raw=$cache/base-$key.out
+if [ ! -f "$base_raw" ]; then
+  if ! gate_base_tree "$base" "$work/base"; then
+    echo "gate $label: cannot read $base" >&2
+    exit 64
+  fi
+  (cd "$work/base" && "$@") >"$work/base.out" 2>&1
+  # Absolute paths in the output would differ between the two trees.
+  sed "s#$work/base/##g" "$work/base.out" >"$base_raw.tmp" && mv "$base_raw.tmp" "$base_raw"
+fi
+
+# One build can feed several gates within a run.
+head_raw=${GATE_RUN_TMP:-$work}/head-$key.out
+if [ ! -f "$head_raw" ]; then
+  "$@" >"$work/head.out" 2>&1
+  sed "s#$PWD/##g" "$work/head.out" >"$head_raw"
+fi
+
+findings "$head_raw" >"$work/head.orig"
+normalize <"$work/head.orig" >"$work/head.norm"
+findings "$base_raw" | normalize >"$work/base.norm"
+
+new=$(awk -v basefile="$work/base.norm" -v normfile="$work/head.norm" '
+  BEGIN { while ((getline line < basefile) > 0) seen[line]++ }
+  { getline norm < normfile; if (seen[norm] > 0) seen[norm]--; else print "  " $0 }' "$work/head.orig")
+
+[ -z "$new" ] && exit 0
+count=$(wc -l <<<"$new" | tr -d ' ')
+echo "gate $label: $count new finding(s) since $(git rev-parse --short "$base")"
+echo "$new"
+exit 1
