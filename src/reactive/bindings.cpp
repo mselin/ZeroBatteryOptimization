@@ -11,27 +11,16 @@
 #include <cstdint>
 
 namespace reactive {
+
+// The template's own bindings.
+//
+// bind_theme. LVGL calls theme_observer once when the binding is made and again whenever dark mode is
+// switched, and each time it sets the widget's own styles from the palette in view/theme.h. The role travels
+// as a number in the observer's user-data pointer, so nothing is allocated for a widget.
+
 namespace {
 
-struct BoolTextBinding {
-    const char* false_text;
-    const char* true_text;
-};
-
-void cleanup_bool_text_binding(lv_event_t* event) {
-    delete static_cast<BoolTextBinding*>(lv_event_get_user_data(event));
-}
-
-void bool_text_observer(lv_observer_t* observer, lv_subject_t* subject) {
-    auto* label = lv_observer_get_target_obj(observer);
-    auto* binding = static_cast<BoolTextBinding*>(lv_observer_get_user_data(observer));
-    if (!label || !binding) {
-        return;
-    }
-
-    lv_label_set_text(label, lv_subject_get_int(subject) ? binding->true_text : binding->false_text);
-}
-
+// The box that a screen, a surface and a bar share. The bar puts a border back afterwards.
 void set_common_box_style(lv_obj_t* obj) {
     lv_obj_set_style_radius(obj, 0, 0);
     lv_obj_set_style_border_width(obj, 0, 0);
@@ -102,6 +91,33 @@ void bind_theme(lv_obj_t* obj, Subject& dark_mode_subject, ThemeRole role) {
     bind_theme(obj, dark_mode_subject.native(), role);
 }
 
+// bind_bool_text. The two texts go into a small record made for the label, which the observer gets as its
+// user data. A handler for the label's delete event frees the record, so it lives exactly as long as the
+// label.
+
+namespace {
+
+struct BoolTextBinding {
+    const char* false_text;
+    const char* true_text;
+};
+
+void cleanup_bool_text_binding(lv_event_t* event) {
+    delete static_cast<BoolTextBinding*>(lv_event_get_user_data(event));
+}
+
+void bool_text_observer(lv_observer_t* observer, lv_subject_t* subject) {
+    auto* label = lv_observer_get_target_obj(observer);
+    auto* binding = static_cast<BoolTextBinding*>(lv_observer_get_user_data(observer));
+    if (!label || !binding) {
+        return;
+    }
+
+    lv_label_set_text(label, lv_subject_get_int(subject) ? binding->true_text : binding->false_text);
+}
+
+} // namespace
+
 void bind_bool_text(lv_obj_t* label,
                     lv_subject_t* bool_subject,
                     const char* false_text,
@@ -121,6 +137,8 @@ void bind_bool_text(lv_obj_t* label,
                     const char* true_text) {
     bind_bool_text(label, bool_subject.native(), false_text, true_text);
 }
+
+// Observers with the caller's callback.
 
 lv_observer_t* observe(lv_subject_t* subject, lv_observer_cb_t callback, void* user_data) {
     if(!subject || !callback) {
@@ -169,6 +187,8 @@ lv_observer_t* observe_target(Subject& subject,
                               void* user_data) {
     return observe_target(subject.native(), callback, target, user_data);
 }
+
+// LVGL's ready bindings. Each function checks for null and hands over to the LVGL function for that widget.
 
 lv_observer_t* bind_label_text(lv_obj_t* label, lv_subject_t* subject, const char* format) {
     if(!label || !subject) {
@@ -278,6 +298,9 @@ lv_observer_t* bind_checked(lv_obj_t* obj, Subject& subject) {
     return bind_checked(obj, subject.native());
 }
 
+// LVGL has one function for each comparison, and Compare picks it. The return after each switch is for a
+// value outside the enum.
+
 lv_observer_t* bind_flag(lv_obj_t* obj,
                          lv_subject_t* subject,
                          lv_obj_flag_t flag,
@@ -385,6 +408,8 @@ lv_observer_t* bind_style_prop(lv_obj_t* obj,
                                Subject& subject) {
     return bind_style_prop(obj, prop, selector, subject.native());
 }
+
+// Events that change a subject. LVGL adds the event handler to the widget, so it ends with the widget.
 
 void on_event_set(lv_obj_t* obj, lv_subject_t* subject, lv_event_code_t trigger, int32_t value) {
     if(obj && subject) {

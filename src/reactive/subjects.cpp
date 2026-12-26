@@ -8,6 +8,9 @@
 
 namespace reactive {
 
+// The part every kind shares. Deinitialising removes all observers, and with them the event handlers that
+// LVGL put on the widgets bound to this subject, so a widget that outlives the subject is not called back.
+
 Subject::~Subject() {
     deinit();
 }
@@ -34,6 +37,10 @@ void Subject::deinit() {
         initialized_ = false;
     }
 }
+
+// The kinds whose functions are not templates. Each constructor initialises the LVGL subject for its kind.
+// LVGL's getters take a subject that is not const although they only read, which is why each const getter
+// casts the constness away.
 
 IntSubject::IntSubject(int32_t value) {
     lv_subject_init_int(&subject_, value);
