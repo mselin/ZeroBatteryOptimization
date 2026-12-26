@@ -350,7 +350,12 @@ class Helper:
 
     def units_apply(self, item):
         keep = self.keep()
-        orig = dict(self.recorded(item) or {})
+        # An earlier record comes from the state file, and the names in it go to
+        # systemctl below. Only names from the fixed list are taken from it, as
+        # in units_undo() and units_to_session(); any other name is dropped from
+        # the record, which loses nothing: undo never acted on one.
+        orig = {unit: st for unit, st in dict(self.recorded(item) or {}).items()
+                if unit in ITEM_UNITS[item]}
         changed = 0
         present = 0
         for unit in ITEM_UNITS[item]:
