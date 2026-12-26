@@ -12,6 +12,8 @@
 namespace view::widgets {
 namespace {
 
+// The texts. Line n of `keys` stands beside line n of `actions`. `actions` may
+// go on below the last key with lines of plain text.
 struct HelpText {
     const char* title;
     const char* keys;
