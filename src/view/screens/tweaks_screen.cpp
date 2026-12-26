@@ -11,16 +11,8 @@
 namespace screen {
 namespace {
 
+// The cursor and the scroll position are ints, so the count is wanted as one.
 constexpr int kItemCount = static_cast<int>(model::kItemCount);
-
-model::ItemMask disruptive_mask() {
-    model::ItemMask mask = 0;
-    const auto& table = model::item_table();
-    for (std::size_t i = 0; i < table.size(); ++i) {
-        mask |= table[i].disruptive ? (1U << i) : 0U;
-    }
-    return mask;
-}
 
 } // namespace
 
@@ -73,6 +65,11 @@ void TweaksScreen::build_content(lv_obj_t* content) {
     hint_ = make_hint(content);
 }
 
+// First the window: the cursor is brought into range, and the visible rows
+// move just far enough to hold it. Then every visible row is drawn from the
+// item it now stands for, then the scroll marker, then the hint line. The
+// hint line goes to what matters most right now: work in progress, the marks,
+// the governor keys, or else the note of the cursor's row.
 void TweaksScreen::refresh() {
     const auto palette = colors();
     auto& model = power().model();
@@ -162,6 +159,20 @@ model::ItemMask TweaksScreen::selection_or_cursor() {
     const auto selection = power().model().selection();
     return selection ? selection : (1U << power().tweaks_cursor);
 }
+
+namespace {
+
+// The tweaks that can cut connectivity or a peripheral, from the item table.
+model::ItemMask disruptive_mask() {
+    model::ItemMask mask = 0;
+    const auto& table = model::item_table();
+    for (std::size_t i = 0; i < table.size(); ++i) {
+        mask |= table[i].disruptive ? (1U << i) : 0U;
+    }
+    return mask;
+}
+
+} // namespace
 
 void TweaksScreen::apply_mask(model::ItemMask mask) {
     if (!power().model().status_valid()) {

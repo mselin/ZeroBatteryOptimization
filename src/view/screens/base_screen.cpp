@@ -62,14 +62,6 @@ void BaseScreen::init() {
     theme_observer_ = lv_subject_add_observer(view_model_.dark_mode_subject(), changed_cb, this);
 }
 
-void BaseScreen::changed_cb(lv_observer_t* observer, lv_subject_t*) {
-    auto* self = static_cast<BaseScreen*>(lv_observer_get_user_data(observer));
-    if (self && self->content_) {
-        self->tab_bar_->apply_theme();
-        self->refresh();
-    }
-}
-
 lv_obj_t* BaseScreen::root() const {
     return root_;
 }
@@ -117,6 +109,14 @@ lv_obj_t* BaseScreen::make_hint(lv_obj_t* parent) {
                             view::kScreenWidth - 12);
     lv_obj_set_height(hint, kHintHeight - 2);
     return hint;
+}
+
+void BaseScreen::changed_cb(lv_observer_t* observer, lv_subject_t*) {
+    auto* self = static_cast<BaseScreen*>(lv_observer_get_user_data(observer));
+    if (self && self->content_) {
+        self->tab_bar_->apply_theme();
+        self->refresh();
+    }
 }
 
 } // namespace screen

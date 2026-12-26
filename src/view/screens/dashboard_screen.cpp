@@ -43,6 +43,12 @@ void DashboardScreen::build_content(lv_obj_t* content) {
     lv_obj_set_style_text_align(chart_caption_, LV_TEXT_ALIGN_RIGHT, 0);
 }
 
+// One pass down the page: each line of text from the latest sample or from the
+// model, then the hint line, then the chart. Every branch sets its text, a
+// placeholder when the value is not known, so no line keeps an old reading.
+//
+// The chart's axis does not start at zero. It follows the history in steps of
+// 50 mA with room above and below, so that a small change is still seen.
 void DashboardScreen::refresh() {
     const auto palette = colors();
     const auto& sample = power().sample();
