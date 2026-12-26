@@ -4,6 +4,26 @@
  * SPDX-License-Identifier: MIT
  */
 
+// The application. Application::run() puts the parts together, runs LVGL's
+// loop until the user quits, and returns the exit code. It is the only thing
+// that main.cpp calls.
+//
+// run() starts the parts in the order they need each other: the assets and
+// the saved theme, the display with its keyboard, the two view models, the
+// screen manager, which loads the first page, and last the key controller.
+// What run() needs stands above it in that same order.
+//
+// The key controller is where every key press arrives. Whatever lies on top
+// gets the key: an open confirm dialog, then the open help, then ESC, then
+// the page. Only a key that the page does not use reaches the keys that work
+// on every page.
+//
+// The desktop build (USE_DESKTOP) draws into the simulator's window. The
+// device build draws through DRM or the framebuffer.
+//
+// This module comes from the CardputerZero app template. The key controller
+// and the handling of the sets file are this app's.
+
 #include "app.h"
 
 #include "application_config.h"
@@ -63,18 +83,19 @@ namespace {
 // Upper bound for one main-loop sleep; keeps key presses responsive.
 [[maybe_unused]] constexpr uint32_t kMaxIdleSleepMs = 30;
 
-void quit_requested_observer(lv_observer_t* observer, lv_subject_t* subject) {
-    auto* running = static_cast<bool*>(lv_observer_get_user_data(observer));
-    if (running && lv_subject_get_int(subject)) {
-        *running = false;
-    }
-}
-
+// The saved setting is the theme. It is read from the user's own file when
+// there is one, else from the file the build names (APP_CONFIG_FILE), and
+// written to the user's file whenever the theme is switched.
+//
+// What the observer needs for that: where to write, and the value it wrote
+// last, so that only a change is saved.
 struct DarkModePersistence {
     std::string config_path;
     bool last_dark_mode;
 };
 
+// On the device the user's file is under XDG_CONFIG_HOME, or under ~/.config.
+// The desktop build writes to the file the build names.
 std::string writable_config_path() {
 #if USE_DESKTOP
     return APP_CONFIG_FILE;
@@ -118,6 +139,44 @@ void persist_dark_mode_observer(lv_observer_t* observer, lv_subject_t* subject) 
     }
 }
 
+#if !USE_DESKTOP
+// The device's display: DRM when the build asks for it (APP_USE_DRM), else the
+// framebuffer. The keyboard is attached here too. The simulator's window
+// brings its own keys, so the desktop build has no use for this.
+lv_display_t* init_device_display() {
+#if APP_USE_DRM
+    auto* display = lv_linux_drm_create();
+    if (!display) {
+        return nullptr;
+    }
+
+    if (lv_linux_drm_set_file(display, APP_DRM_DEVICE, APP_DRM_CONNECTOR_ID) != LV_RESULT_OK) {
+        lv_display_delete(display);
+        return nullptr;
+    }
+
+    platform::init_key_input(display);
+    return display;
+#else
+    auto* display = lv_linux_fbdev_create();
+    if (!display) {
+        return nullptr;
+    }
+
+    if (lv_linux_fbdev_set_file(display, APP_FRAMEBUFFER_DEVICE) != LV_RESULT_OK) {
+        lv_display_delete(display);
+        return nullptr;
+    }
+
+    platform::init_key_input(display);
+    return display;
+#endif
+}
+#endif
+
+// The custom sets are kept beside the user's settings file on the device. The
+// desktop build keeps them in the temporary directory, or in the file that
+// ZBO_SETS_FILE names.
 std::string sets_file_path(const std::string& user_config_path) {
 #if USE_DESKTOP
     if (const char* override_path = std::getenv("ZBO_SETS_FILE")) {
@@ -131,6 +190,8 @@ std::string sets_file_path(const std::string& user_config_path) {
 #endif
 }
 
+// The view models do not know the widgets, so a notice's tone becomes the
+// toast's tone here.
 view::widgets::ToastTone toast_tone(viewmodel::NoticeTone tone) {
     switch (tone) {
         case viewmodel::NoticeTone::Success:
@@ -146,6 +207,11 @@ view::widgets::ToastTone toast_tone(viewmodel::NoticeTone tone) {
 }
 
 // Global keys, dialogs and routing of everything else to the visible screen.
+//
+// The controller registers itself with the input layer for every key press
+// and release. It owns the three widgets that lie above all pages: the toast,
+// the help popup and the confirm dialog. The power view model shows its
+// notices and asks its questions through them (set_ui_hooks).
 class KeyController {
 public:
     KeyController(viewmodel::BaseViewModel& view_model,
@@ -181,33 +247,72 @@ public:
     }
 
 private:
-    void take_screenshot() {
-        const auto result = platform::screenshot::capture_active_screen();
-        if (result.success) {
-            LOG_INFO("screenshot saved: {}", result.path);
-            toast_->show_highlighted("Saved to ", result.path, "",
-                                     view::widgets::ToastTone::Success, 5200, true);
-        } else {
-            LOG_WARN("screenshot failed: {}", result.error);
-            toast_->show("Screenshot failed: " + result.error,
-                         view::widgets::ToastTone::Error, 3200);
+    // How the input layer reaches the controller: it takes plain functions.
+    static bool global_key_listener(uint32_t key, const char*, bool long_pressed, void* user_data) {
+        auto* controller = static_cast<KeyController*>(user_data);
+        return controller && controller->handle_key(key, long_pressed);
+    }
+
+    static void key_release_listener(uint32_t key, const char*, void* user_data) {
+        auto* controller = static_cast<KeyController*>(user_data);
+        if (controller) {
+            controller->handle_release(key);
         }
     }
 
-    void handle_escape(bool long_pressed) {
-        if (long_pressed) {
-            if (exit_armed_) {
-                toast_->hide();
-                view_model_.request_quit();
+    // A key press. First what holds whatever is open: any key but ESC ends an
+    // ESC hold, and Print takes a screenshot. Then whatever lies on top gets
+    // the key, and keeps the keys it does not use from what lies below: the
+    // confirm dialog, the help popup, ESC, and then the page. A key the page
+    // does not use goes to the keys that work on every page.
+    //
+    // Always returns true: this app has no focusable widgets to navigate.
+    bool handle_key(uint32_t raw_key, bool long_pressed) {
+        const uint32_t key = normalise_key(raw_key);
+
+        if (key != LV_KEY_ESC) {
+            cancel_escape();
+        }
+
+        if (key == platform::kKeyPrintScreen) {
+            if (!long_pressed) {
+                take_screenshot();
             }
-            return;
+            return true;
         }
-        escape_down_ = true;
-        exit_armed_ = view_model_.current_page() == model::AppPage::Dashboard;
-        if (exit_armed_) {
-            toast_->show_persistent_highlighted("Hold ", "ESC", " to exit",
-                                                view::widgets::ToastTone::Warning);
+
+        if (confirm_->visible()) {
+            if (!long_pressed && key == LV_KEY_ENTER) {
+                confirm_->accept();
+            }
+            else if (!long_pressed && key == LV_KEY_ESC) {
+                confirm_->hide();
+            }
+            return true;
         }
+
+        if (help_popup_->visible()) {
+            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == '8' ||
+                                  key == platform::kKeyHelp || key == LV_KEY_ENTER)) {
+                help_popup_->hide();
+            }
+            return true;
+        }
+
+        if (key == LV_KEY_ESC) {
+            handle_escape(long_pressed);
+            return true;
+        }
+        if (long_pressed) {
+            return true;
+        }
+        if (key == platform::kKeyHelp) {
+            return handle_global('h');
+        }
+        if (!screens_.dispatch_key(key)) {
+            handle_global(key);
+        }
+        return true;
     }
 
     // Any other key ends an ESC hold. Without this, ESC held + another key
@@ -224,6 +329,54 @@ private:
         exit_armed_ = false;
     }
 
+    void take_screenshot() {
+        const auto result = platform::screenshot::capture_active_screen();
+        if (result.success) {
+            LOG_INFO("screenshot saved: {}", result.path);
+            toast_->show_highlighted("Saved to ", result.path, "",
+                                     view::widgets::ToastTone::Success, 5200, true);
+        } else {
+            LOG_WARN("screenshot failed: {}", result.error);
+            toast_->show("Screenshot failed: " + result.error,
+                         view::widgets::ToastTone::Error, 3200);
+        }
+    }
+
+    // On the Status page ESC leaves the app: the press says how, and holding
+    // it quits. On any other page the press only notes that ESC is down, and
+    // the release goes back to the Status page.
+    void handle_escape(bool long_pressed) {
+        if (long_pressed) {
+            if (exit_armed_) {
+                toast_->hide();
+                view_model_.request_quit();
+            }
+            return;
+        }
+        escape_down_ = true;
+        exit_armed_ = view_model_.current_page() == model::AppPage::Dashboard;
+        if (exit_armed_) {
+            toast_->show_persistent_highlighted("Hold ", "ESC", " to exit",
+                                                view::widgets::ToastTone::Warning);
+        }
+    }
+
+    // Only ESC has something left to do when it is released.
+    void handle_release(uint32_t key) {
+        if (key != LV_KEY_ESC || !escape_down_) {
+            return;
+        }
+        if (exit_armed_) {
+            toast_->hide();
+        }
+        else {
+            view_model_.show_page(model::AppPage::Dashboard);
+        }
+        escape_down_ = false;
+        exit_armed_ = false;
+    }
+
+    // The keys that work on every page. True when the key was one of them.
     bool handle_global(uint32_t key) {
         // Keys 4 to 7 sit under the five labels of the bottom bar.
         if (key >= '4' && key <= '7') {
@@ -257,79 +410,6 @@ private:
         }
     }
 
-    // Always returns true: this app has no focusable widgets to navigate.
-    bool handle_key(uint32_t raw_key, bool long_pressed) {
-        const uint32_t key = normalise_key(raw_key);
-
-        if (key != LV_KEY_ESC) {
-            cancel_escape();
-        }
-
-        if (key == platform::kKeyPrintScreen) {
-            if (!long_pressed) {
-                take_screenshot();
-            }
-            return true;
-        }
-
-        if (confirm_->visible()) {
-            if (!long_pressed && key == LV_KEY_ENTER) {
-                confirm_->accept();
-            } else if (!long_pressed && key == LV_KEY_ESC) {
-                confirm_->hide();
-            }
-            return true;
-        }
-
-        if (help_popup_->visible()) {
-            if (!long_pressed && (key == LV_KEY_ESC || key == 'h' || key == '8' ||
-                                  key == platform::kKeyHelp || key == LV_KEY_ENTER)) {
-                help_popup_->hide();
-            }
-            return true;
-        }
-
-        if (key == LV_KEY_ESC) {
-            handle_escape(long_pressed);
-            return true;
-        }
-        if (long_pressed) {
-            return true;
-        }
-        if (key == platform::kKeyHelp) {
-            return handle_global('h');
-        }
-        if (!screens_.dispatch_key(key)) {
-            handle_global(key);
-        }
-        return true;
-    }
-
-    void handle_release(uint32_t key) {
-        if (key != LV_KEY_ESC || !escape_down_) {
-            return;
-        }
-        if (exit_armed_) {
-            toast_->hide();
-        } else {
-            view_model_.show_page(model::AppPage::Dashboard);
-        }
-        escape_down_ = false;
-        exit_armed_ = false;
-    }
-
-    static bool global_key_listener(uint32_t key, const char*, bool long_pressed, void* user_data) {
-        auto* controller = static_cast<KeyController*>(user_data);
-        return controller && controller->handle_key(key, long_pressed);
-    }
-
-    static void key_release_listener(uint32_t key, const char*, void* user_data) {
-        auto* controller = static_cast<KeyController*>(user_data);
-        if (controller) {
-            controller->handle_release(key);
-        }
-    }
-
     viewmodel::BaseViewModel& view_model_;
     viewmodel::PowerViewModel& power_;
     ScreenManager& screens_;
@@ -340,40 +420,20 @@ private:
     bool exit_armed_{false};
 };
 
-#if !USE_DESKTOP
-lv_display_t* init_device_display() {
-#if APP_USE_DRM
-    auto* display = lv_linux_drm_create();
-    if (!display) {
-        return nullptr;
+// Ends the loop in run() when the base view model asks to quit.
+void quit_requested_observer(lv_observer_t* observer, lv_subject_t* subject) {
+    auto* running = static_cast<bool*>(lv_observer_get_user_data(observer));
+    if (running && lv_subject_get_int(subject)) {
+        *running = false;
     }
-
-    if (lv_linux_drm_set_file(display, APP_DRM_DEVICE, APP_DRM_CONNECTOR_ID) != LV_RESULT_OK) {
-        lv_display_delete(display);
-        return nullptr;
-    }
-
-    platform::init_key_input(display);
-    return display;
-#else
-    auto* display = lv_linux_fbdev_create();
-    if (!display) {
-        return nullptr;
-    }
-
-    if (lv_linux_fbdev_set_file(display, APP_FRAMEBUFFER_DEVICE) != LV_RESULT_OK) {
-        lv_display_delete(display);
-        return nullptr;
-    }
-
-    platform::init_key_input(display);
-    return display;
-#endif
 }
-#endif
 
 } // namespace
 
+// Start-up in the order the parts need each other, then the loop. The parts
+// are locals of this function, so they are taken down in the reverse order
+// when it returns: the key controller first, then the screens, then the view
+// models.
 int Application::run() {
     logger::Logger::init();
     logger::Logger::set_tag("zbo");
