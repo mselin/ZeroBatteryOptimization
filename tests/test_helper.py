@@ -440,6 +440,29 @@ class HelperTest(HelperBase):
         self.assertEqual(self.run_helper("apply", "bt")[0], 0)
         self.assertIsInstance(self.state()["items"]["bt"]["orig"], dict)
 
+    def test_apply_takes_no_unit_name_from_the_state_file(self):
+        """A record may name a unit that is not in the fixed list: apply and undo leave it alone."""
+        stranger = {"enabled": "enabled", "active": True}
+        self.fake.units["ssh.service"] = stranger
+        for keep, mode in ((True, zbo.KEEP), (False, zbo.RUNTIME)):
+            with self.subTest(mode=mode):
+                self.fake.units["bluetooth.service"] = {"enabled": "enabled", "active": True}
+                self.fake.calls.clear()
+                was = {"enabled": True, "active": True}
+                entry = {"orig": {"ssh.service": was, "bluetooth.service": was}, "mode": mode}
+                put(self.root, zbo.STATE_FILE, json.dumps(
+                    {"version": 1, "items": {"bt": entry}, "keep": keep, "boot_id": "boot-1"}))
+
+                self.assertEqual(self.run_helper("apply", "bt")[0], 0)
+                self.assertFalse(self.fake.units["bluetooth.service"]["active"])
+                self.assertEqual(list(self.state()["items"]["bt"]["orig"]), ["bluetooth.service"])
+                self.assertEqual(self.run_helper("undo", "bt")[0], 0)
+                self.assertEqual(self.fake.units["bluetooth.service"],
+                                 {"enabled": "enabled", "active": True})
+
+                self.assertEqual(stranger, {"enabled": "enabled", "active": True})
+                self.assertEqual([call for call in self.fake.calls if "ssh.service" in call], [])
+
     def test_lock_file_is_root_only(self):
         self.assertEqual(self.run_helper("apply", "bt")[0], 0)
         mode = os.stat(self.root + zbo.LOCK_FILE).st_mode & 0o777
