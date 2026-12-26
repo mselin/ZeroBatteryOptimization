@@ -13,6 +13,8 @@
 #include <sstream>
 #include <string>
 
+// Where the kernel is asked. A build can point these elsewhere with -D; this
+// one does not.
 #ifndef APP_POWER_SUPPLY_ROOT
 #define APP_POWER_SUPPLY_ROOT "/sys/class/power_supply"
 #endif
@@ -35,6 +37,7 @@ std::string trim(std::string value) {
     return value;
 }
 
+// The first line of a file, without the space around it.
 bool read_text_file(const std::filesystem::path& path, std::string& value) {
     std::ifstream file(path);
     if (!file) {
@@ -45,12 +48,15 @@ bool read_text_file(const std::filesystem::path& path, std::string& value) {
     return true;
 }
 
+// A file that holds one whole number, or `fallback` when it does not.
 int32_t read_int_file(const std::filesystem::path& path, int32_t fallback = -1) {
     std::ifstream file(path);
     int32_t value = fallback;
     return file >> value ? value : fallback;
 }
 
+// The first power supply of type "Battery" is the battery; a mains or USB
+// supply has another type and is skipped.
 void read_battery(DeviceStatus& status) {
     const std::filesystem::path root(APP_POWER_SUPPLY_ROOT);
     std::error_code ec;
@@ -76,6 +82,9 @@ void read_battery(DeviceStatus& status) {
     }
 }
 
+// /proc/net/wireless has one line for each Wi-Fi interface: its name and a
+// colon, a status field, and then the link quality. Most drivers report the
+// quality out of 70, which is turned into a percentage here.
 void read_wifi_strength(DeviceStatus& status, const std::string& interface_name) {
     std::ifstream file(APP_WIRELESS_STATUS_PATH);
     std::string line;
@@ -97,6 +106,9 @@ void read_wifi_strength(DeviceStatus& status, const std::string& interface_name)
     }
 }
 
+// Goes through the kernel's network interfaces. One with a `wireless` entry
+// is Wi-Fi; of the others only those of type 1 (Ethernet) count, which leaves
+// out tunnels and the like. The loopback interface is skipped by name.
 void read_network(DeviceStatus& status) {
     const std::filesystem::path root(APP_NETWORK_CLASS_ROOT);
     std::error_code ec;
