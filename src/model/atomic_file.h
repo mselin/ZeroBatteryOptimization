@@ -2,6 +2,14 @@
  * SPDX-FileCopyrightText: 2026 mselin
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Replacing a small settings file so that a power cut cannot leave it half
+ * written. The device runs from a battery and is switched off without
+ * warning, and the files the app keeps (its configuration, the custom sets)
+ * are read again at the next start.
+ *
+ * One function, in the header. It is for whole files of a few lines: nothing
+ * here appends, locks or keeps a backup copy.
  */
 
 #pragma once

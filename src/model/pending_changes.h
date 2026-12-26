@@ -6,7 +6,12 @@
  * yet in the status the screens show. Until it is, a key press would be
  * decided from stale state (a second ENTER on a row would queue the opposite
  * of what the user sees), so the view model refuses changes that overlap one
- * still under way. Plain C++, no LVGL, unit-tested on the host.
+ * still under way.
+ *
+ * The power view model owns one ChangeTracker and one BacklightRequest, and
+ * tells them when it queues a run, when a run ends and when a status result
+ * arrives. Nothing here talks to the helper. Plain C++, no LVGL, unit-tested
+ * on the host (tests/test_power_model.cpp).
  */
 
 #pragma once
@@ -18,7 +23,8 @@
 
 namespace model {
 
-// What one helper run may change.
+// What one helper run may change. An empty scope overlaps nothing, so a run
+// that has one blocks no key.
 struct ChangeScope {
     ItemMask items{0};
     bool autostart{false};
@@ -39,6 +45,7 @@ struct ChangeScope {
 // result was read after that change ran.
 class ChangeTracker {
 public:
+    // A run with this scope was queued.
     void begin(const ChangeScope& scope) {
         running_.push_back(scope);
     }
@@ -57,6 +64,8 @@ public:
         unconfirmed_ = {};
     }
 
+    // Would a change of `scope` be decided from state the screen does not
+    // show yet?
     bool blocks(const ChangeScope& scope) const {
         return scope.overlaps(blocked());
     }
@@ -80,7 +89,8 @@ private:
 // Backlight steps arrive faster than the helper runs. Only one run is out at
 // a time; presses during it move the target, and one more run follows with
 // the latest value. While a target is set it is what the screen shows, so the
-// percentage never steps back to an intermediate value.
+// percentage never steps back to an intermediate value. All values are the
+// backlight in percent.
 class BacklightRequest {
 public:
     std::optional<int> target() const {
