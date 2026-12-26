@@ -1,0 +1,47 @@
+# Dependency update pull requests, once a week.
+#
+# "cooldown" makes Dependabot wait until a release has been public for that
+# many days before it proposes it. A release that turns out to be broken or
+# malicious is usually withdrawn within days, so it never reaches this
+# repository. Security updates are not delayed by the cooldown.
+#
+# Not covered, update by hand: LVGL and fmt (commits in CMakeLists.txt), the
+# SDK archive (cmake/toolchains/cp0-aarch64-linux-gnu.cmake) and vcpkg.json.
+version: 2
+updates:
+  # Actions in .github/workflows, pinned by commit; Dependabot updates the
+  # commit and the version comment after it.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # cmake and clang-format for CI and the analyzers for the gates, pinned by
+  # version and hash.
+  - package-ecosystem: pip
+    directory: /.github/requirements
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+      semver-major-days: 30
+    ignore:
+      # The project is built and tested with CMake 3.31; a new major version
+      # is a decision, not a routine update.
+      - dependency-name: cmake
+        update-types: ["version-update:semver-major"]
+
+  # jscpd, the duplicate finder behind the dup gate, pinned by its lock file.
+  - package-ecosystem: npm
+    directory: /.github/requirements/jscpd
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+      semver-major-days: 30

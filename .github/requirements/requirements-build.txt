@@ -3,8 +3,10 @@
 # so pip refuses any file whose SHA-256 is not listed here.
 # Hashes are those of the x86-64 glibc Linux wheels on PyPI (the CI runner);
 # pip picks one of the two depending on its version.
-# To update: change the version, then replace the hashes with the "SHA256"
-# values shown for those wheels under "Download files" on the PyPI project page.
+# Dependabot proposes updates (.github/dependabot.yml) and then lists the
+# hashes of every file of the new version. To update by hand: change the
+# version and take the "SHA256" values from "Download files" on the PyPI page.
+# The file name contains "requirements" so that syft lists it in the SBOM.
 cmake==3.31.10 \
     --hash=sha256:3c17bb24dba15f8ecc3fd706afe04264410ef88796f4115c119327c961d5dc57 \
     --hash=sha256:2f766bb46367e5e0559fa33184653754bce044583a06014dcaebf8e6dff8a1f1

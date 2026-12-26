@@ -67,7 +67,7 @@ check-full: check-fast check-shell check-build gates-all
 # cppcheck and shellcheck come from the distribution: `apt-get install cppcheck shellcheck`.
 # jscpd lands in node_modules beside its lock file, where .gates/gates.conf looks for it.
 gates-tools:
-	python3 -m pip install --require-hashes --only-binary :all: -r .github/requirements/gates.txt
+	python3 -m pip install --require-hashes --only-binary :all: -r .github/requirements/requirements-gates.txt
 	npm ci --ignore-scripts --prefix .github/requirements/jscpd
 
 # FILE comes from the environment, where make puts it, and not through make's own expansion.
