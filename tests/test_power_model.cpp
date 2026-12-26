@@ -10,33 +10,22 @@
 // the model writes go to the temporary directory.
 //
 // The tests follow the model's headers: power_model.h, pending_changes.h,
-// measurement.h and atomic_file.h. A check that fails is reported with its
-// line and the run goes on, so one run shows every failure.
+// measurement.h and atomic_file.h. The CHECK macro and the made-up files are
+// in check.h.
 
 #include "atomic_file.h"
+#include "check.h"
 #include "measurement.h"
 #include "pending_changes.h"
 #include "power_model.h"
 
-#include <cstdio>
-#include <cstdlib>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
-#include <sys/stat.h>
 #include <string>
+#include <sys/stat.h>
 
 namespace {
 
-int failures = 0;
-
-#define CHECK(condition)                                                         \
-    do {                                                                         \
-        if (!(condition)) {                                                      \
-            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
-            ++failures;                                                          \
-        }                                                                        \
-    } while (false)
+using check::slurp;
 
 // The state of the power tweaks: power_model.h.
 
@@ -88,6 +77,81 @@ void test_parse() {
     CHECK(!m.parse_status("garbage"));
     CHECK(m.status_valid());
     CHECK(m.backlight_percent() == 60);
+}
+
+// What parse_status() refuses, and what it leaves out of a status it takes.
+// The helper's output passes through sudo and a pipe, so the text can be
+// anything: an error message, half a status, a status of another version.
+void test_parse_refused() {
+    model::PowerModel m;
+    // Not a status at all, or one without the two things every status has:
+    // the version line and at least one row this build knows.
+    const char* refused[] = {"",
+                             "\n\n",
+                             "zbo|0.1.0\n",
+                             "item|wifi_ps|on|1|power save on\n",
+                             "zbo|0.1.0\nitem|bogus|on|1|ignored\n",
+                             "zbo|0.1.0\nitem|wifi_ps|on|1\n", // a field short
+                             "zbo\nitem|wifi_ps|on|1|power save on\n",
+                             "zbo||\nitem|wifi_ps|on|1|power save on\n",
+                             "ZBO|0.1.0\nITEM|wifi_ps|on|1|power save on\n"};
+    for (const char* text : refused) {
+        CHECK(!m.parse_status(text));
+    }
+    CHECK(!m.status_valid());
+    CHECK(m.helper_version().empty());
+    CHECK(m.backlight_percent() == -1);
+
+    // The smallest status: every other row stays "not available", and nothing
+    // is made up for the lines that are missing.
+    CHECK(m.parse_status("zbo|0.1.0\nitem|bt|off|0|active\n"));
+    CHECK(m.available_mask() == model::csv_to_mask("bt"));
+    CHECK(m.managed_mask() == 0);
+    CHECK(m.backlight_percent() == -1);
+    CHECK(m.governors().empty());
+    CHECK(m.governor_target().empty());
+    CHECK(m.cycle_governor("schedutil", 1).empty());
+
+    // A state or a "managed" word that is not one of the known ones is read
+    // as the careful choice: not available, not ours to undo.
+    CHECK(m.parse_status("zbo|0.1.0\nitem|bt|ON|yes|active\nitem|leds|on|01|off\n"));
+    CHECK(m.available_mask() == model::csv_to_mask("leds"));
+    CHECK(m.on_mask() == model::csv_to_mask("leds"));
+    CHECK(m.managed_mask() == 0);
+
+    // Lines with a line end from another system are read all the same.
+    CHECK(m.parse_status("zbo|0.1.0\r\nitem|bt|on|1|blocked\r\nbacklight|40\r\n"));
+    CHECK(m.helper_version() == "0.1.0");
+    CHECK(m.item(static_cast<std::size_t>(model::item_index("bt"))).detail == "blocked");
+    CHECK(m.backlight_percent() == 40);
+
+    // A backlight that is not a whole number from 0 to 100 is not taken.
+    for (const char* value : {"", "abc", "50x", "5.5", "-1", "101", "99999999999999999999"}) {
+        CHECK(m.parse_status(std::string(kStatus) + "backlight|" + value + "\n"));
+        CHECK(m.backlight_percent() == 60);
+    }
+    CHECK(m.parse_status(std::string(kStatus) + "backlight|0\n"));
+    CHECK(m.backlight_percent() == 0);
+    CHECK(m.parse_status(std::string(kStatus) + "backlight|100\n"));
+    CHECK(m.backlight_percent() == 100);
+
+    // A governors line with its list missing or empty offers no choice.
+    CHECK(m.parse_status("zbo|0.1.0\nitem|bt|off|0|active\ngovernors|schedutil\n"));
+    CHECK(m.governors().empty());
+    CHECK(m.parse_status("zbo|0.1.0\nitem|bt|off|0|active\ngovernors|schedutil|,,\n"));
+    CHECK(m.governors().empty());
+    CHECK(m.governor_target() == "schedutil");
+
+    // A refused text changes nothing of the status taken before it, not even
+    // the parts that the refused text did carry.
+    CHECK(m.parse_status(std::string(kStatus) + "autostart|on\n"));
+    CHECK(!m.parse_status("zbo|9.9.9\nbacklight|5\nautostart|off\ngovernors|x|y\n"));
+    CHECK(m.status_valid());
+    CHECK(m.helper_version() == "0.1.0");
+    CHECK(m.backlight_percent() == 60);
+    CHECK(m.autostart() == model::Autostart::On);
+    CHECK(m.governors().size() == 3);
+    CHECK(m.managed_mask() == model::csv_to_mask("wifi_ps,governor,leds"));
 }
 
 void test_governor_choice() {
@@ -298,18 +362,9 @@ void test_counter_rate() {
 
 // Writing a file in one piece: atomic_file.h.
 
-std::string slurp(const std::filesystem::path& path) {
-    std::ifstream file(path);
-    std::ostringstream text;
-    text << file.rdbuf();
-    return text.str();
-}
-
 void test_atomic_write() {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / ("zbo-atomic-" + std::to_string(::getpid()));
-    fs::remove_all(dir);
-    fs::create_directories(dir);
+    const fs::path dir = check::fresh_directory("atomic");
     const fs::path file = dir / "app.conf";
 
     CHECK(model::write_file_atomic(file.string(), "one\n"));
@@ -336,6 +391,7 @@ void test_atomic_write() {
 
 int main() {
     test_parse();
+    test_parse_refused();
     test_governor_choice();
     test_masks();
     test_sets();
@@ -344,10 +400,5 @@ int main() {
     test_averager();
     test_counter_rate();
     test_atomic_write();
-    if (failures) {
-        std::fprintf(stderr, "%d check(s) failed\n", failures);
-        return EXIT_FAILURE;
-    }
-    std::puts("power_model: all checks passed");
-    return EXIT_SUCCESS;
+    return check::finish("power_model");
 }

@@ -39,11 +39,17 @@ constexpr int kReapStepMs = 100;
 
 } // namespace
 
-HelperClient::HelperClient() : helper_path_(kInstalledHelper) {
+HelperClient::HelperClient() : helper_path_(kInstalledHelper), timeout_ms_(kTimeoutMs) {
 #if USE_DESKTOP
     use_sudo_ = false;
     if (const char* override_path = std::getenv("ZBO_HELPER")) {
         helper_path_ = override_path;
+    }
+    if (const char* override_timeout = std::getenv("ZBO_HELPER_TIMEOUT_MS")) {
+        const int parsed = std::atoi(override_timeout);
+        if (parsed > 0) {
+            timeout_ms_ = parsed;
+        }
     }
 #endif
     worker_ = std::thread([this] { worker_loop(); });
@@ -228,8 +234,7 @@ HelperResult HelperClient::run(const Request& request) {
     close(pipe_fds[1]);
     child_pid_.store(pid);
 
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms_);
     bool timed_out = false;
     char buffer[1024];
     while (true) {

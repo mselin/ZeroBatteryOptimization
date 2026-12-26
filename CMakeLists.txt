@@ -634,12 +634,26 @@ target_link_libraries(${PROJECT_NAME}
 # Package deb
 include(cmake/cm0-package.cmake)
 
-# Unit tests for the LVGL-free model layer (host builds only).
+# Unit tests (host builds only): the LVGL-free model layer, the client that
+# runs the root helper, the key map, and the view model. The last three run
+# the desktop build's code, which takes a stand-in for the helper.
 if(NOT CMAKE_CROSSCOMPILING)
     enable_testing()
     add_executable(test_power_model tests/test_power_model.cpp)
     target_link_libraries(test_power_model PRIVATE ${PROJECT_NAME}_model)
     add_test(NAME power_model COMMAND test_power_model)
+    if(USE_DESKTOP)
+        add_executable(test_helper_client tests/test_helper_client.cpp)
+        target_link_libraries(test_helper_client PRIVATE ${PROJECT_NAME}_platform)
+        add_test(NAME helper_client COMMAND test_helper_client)
+        add_executable(test_key_map tests/test_key_map.cpp)
+        target_include_directories(test_key_map PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/app")
+        target_link_libraries(test_key_map PRIVATE lvgl)
+        add_test(NAME key_map COMMAND test_key_map)
+        add_executable(test_power_viewmodel tests/test_power_viewmodel.cpp)
+        target_link_libraries(test_power_viewmodel PRIVATE ${PROJECT_NAME}_viewmodel)
+        add_test(NAME power_viewmodel COMMAND test_power_viewmodel)
+    endif()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
         add_test(NAME helper
