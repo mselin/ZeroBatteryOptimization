@@ -70,6 +70,10 @@ private:
     // helper (tools/mock-helper) and has no sudo rule to go through.
     std::string helper_path_;
     bool use_sudo_{true};
+    // How long one run may take, in milliseconds. Two minutes on the device.
+    // The desktop build takes another figure from ZBO_HELPER_TIMEOUT_MS, so
+    // that the tests need not wait that long (tests/test_helper_client.cpp).
+    int timeout_ms_;
 
     // Shared by the UI thread and the worker, under mutex_.
     std::mutex mutex_;

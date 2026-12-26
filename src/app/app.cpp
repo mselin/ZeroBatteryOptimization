@@ -9,6 +9,7 @@
 #include "application_config.h"
 #include "asset_manager.h"
 #include "help_popup.h"
+#include "key_map.h"
 #include "logger.h"
 #include "linux_input.h"
 #include "screenshot_service.h"
@@ -141,35 +142,6 @@ view::widgets::ToastTone toast_tone(viewmodel::NoticeTone tone) {
         case viewmodel::NoticeTone::Info:
         default:
             return view::widgets::ToastTone::Default;
-    }
-}
-
-// Arrows without Fn: F/X/Z/C (up/down/left/right, as in SidPlayZero), the
-// keys the arrows are printed on, and vi's J/K.
-uint32_t normalise_key(uint32_t key) {
-    if (key >= 'A' && key <= 'Z') {
-        key += 'a' - 'A';
-    }
-    switch (key) {
-    case 'f':
-    case ';':
-    case 'k':
-        return LV_KEY_UP;
-    case 'x':
-    case '.':
-    case 'j':
-        return LV_KEY_DOWN;
-    case 'z':
-    case ',':
-        return LV_KEY_LEFT;
-    case 'c':
-    case '/':
-        return LV_KEY_RIGHT;
-    case '\r':
-    case '\n':
-        return LV_KEY_ENTER;
-    default:
-        return key;
     }
 }
 

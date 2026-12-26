@@ -89,7 +89,7 @@ page. Switch it off when you are not using USB devices.
 | Key | Action |
 | --- | --- |
 | `4` `5` `6` `7` | Status, Tweaks, Sets, Measure: the key under each label of the bottom bar |
-| `8` | Help for the page you are on |
+| `8` (or `H`) | Help for the page you are on |
 | `1` `2` `3` | Apply Light, Balanced, Max battery (asks to confirm) |
 | `9` `0` | Apply Custom A, Custom B (asks to confirm) |
 | `R` | Restore all (asks to confirm) |
